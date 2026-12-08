@@ -159,7 +159,7 @@ struct HomeView: View {
                 .cornerRadius(9)
                 .disabled(viewModel.isResolving)
             }
-            Text("抖音自动解析原画流；快手解析不了就直接粘 .m3u8 地址。")
+            Text("抖音、快手链接自动解析；解析不了就直接粘 .m3u8 地址。")
                 .font(.footnote)
                 .foregroundColor(MonitorTheme.textSecondary)
         }
@@ -177,7 +177,7 @@ struct HomeView: View {
                     Text("悬浮示波器")
                         .font(.system(size: 15))
                         .foregroundColor(MonitorTheme.textPrimary)
-                    Text("开着抖音也能看：抓屏算示波器，小窗浮在任何 App 上面。")
+                    Text("播起来后点画中画，小窗浮在任何 App 上面。")
                         .font(.system(size: 12))
                         .foregroundColor(MonitorTheme.textSecondary)
                 }
