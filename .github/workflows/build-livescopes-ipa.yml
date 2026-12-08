@@ -53,3 +53,52 @@ jobs:
           name: LiveScopes-unsigned-ipa
           path: LiveScopes-unsigned.ipa
           retention-days: 30
+
+  # 在云端模拟器里部署并验证：装上、打开、截图首页和悬浮页，
+  # 不再拿用户的手机一遍遍试。截图作为产物上传，方便肉眼核对。
+  sim-verify:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build app for simulator
+        run: |
+          xcodebuild -project live-scopes-app/LiveScopes.xcodeproj \
+            -target LiveScopes \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Debug-iphonesimulator" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Boot an iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; ds=json.load(sys.stdin)['devices']; print(next(d['udid'] for v in ds.values() for d in v if 'iPhone' in d.get('name','')))")
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Install and screenshot home + floating page
+        run: |
+          UDID="${{ steps.sim.outputs.udid }}"
+          xcrun simctl install "$UDID" build/Debug-iphonesimulator/LiveScopes.app
+          xcrun simctl launch "$UDID" com.example.livescopes
+          sleep 5
+          xcrun simctl io "$UDID" screenshot sim-home.png
+          xcrun simctl terminate "$UDID" com.example.livescopes || true
+          xcrun simctl launch "$UDID" com.example.livescopes -ShowFloatingPage
+          sleep 5
+          xcrun simctl io "$UDID" screenshot sim-floating.png
+          ls -lh sim-*.png
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-screenshots
+          path: sim-*.png
+          retention-days: 7
