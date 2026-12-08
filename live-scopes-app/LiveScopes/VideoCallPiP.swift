@@ -85,7 +85,7 @@ final class VideoCallPiPManager: NSObject, ObservableObject, AVPictureInPictureC
         window.addSubview(vc.view)
         callViewController = vc
 
-        let source = AVPictureInPictureContentSource(activeVideoCallSourceView: vc.view, contentViewController: vc)
+        let source = AVPictureInPictureController.ContentSource(activeVideoCallSourceView: vc.view, contentViewController: vc)
         guard let controller = AVPictureInPictureController(contentSource: source) else {
             errorMessage = "画中画开不了，先让画面播起来再点"
             cleanup()
