@@ -93,6 +93,7 @@ enum ExtractError: LocalizedError {
     case internalError
     case notALiveLink
     case flvOnly
+    case unsupportedFormat(String)
     case parser(code: String)
 
     var errorDescription: String? {
@@ -101,8 +102,9 @@ enum ExtractError: LocalizedError {
         case .timeout: return "打开直播间超时了，重试一次"
         case .noData: return "没读到直播间数据，刷新页面后重试"
         case .internalError: return "解析出了点问题，重试一次"
-        case .notALiveLink: return "这不是直播间链接，粘贴抖音或快手直播间链接，或者直接粘贴 .m3u8 播放地址"
+        case .notALiveLink: return "这不是直播间链接，粘贴抖音/快手直播间链接，或直接粘贴 .m3u8/.mp4 播放地址"
         case .flvOnly: return "这个房间只有 FLV 流，iPhone 播不了，请换个房间或直接粘贴 .m3u8 地址"
+        case .unsupportedFormat(let reason): return reason
         case .parser(let code): return Self.message(for: code)
         }
     }
