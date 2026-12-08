@@ -9,6 +9,10 @@ final class PlayerViewModel: ObservableObject {
     let grabber = FrameGrabber()
     /// 信号统计：分辨率 / 帧率 / 码率 / 丢帧 / 卡顿，约 2 秒刷新一次
     let stats = StatsCollector()
+    /// 画中画浮窗：示波器合进画面，用系统小窗浮在任何 App 上面（不需要录屏扩展）
+    let pip = PiPScopeManager()
+    /// 播放器画面的 AVPlayerLayer（画中画控制器要挂在它上面）
+    let layerStore = PlayerLayerStore()
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -42,6 +46,15 @@ final class PlayerViewModel: ObservableObject {
         stats.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // 画中画同理：开关状态 / 小窗状态变了界面要刷新
+        pip.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        // 新一帧示波器数据来了，画中画开着就画进底条（里面有节流，约 6fps）
+        grabber.$scopeData
+            .compactMap { $0 }
+            .sink { [weak self] data in self?.pip.updateOverlay(data: data) }
+            .store(in: &cancellables)
         if let url = URL(string: stream.url) {
             let item = AVPlayerItem(url: url)
             player.replaceCurrentItem(with: item)
@@ -57,6 +70,15 @@ final class PlayerViewModel: ObservableObject {
         player.pause()
         grabber.stop()
         stats.stop()
+        // 界面没走 onDisappear 就被释放时，也要把小窗关掉、把合成撤掉
+        let pip = self.pip
+        DispatchQueue.main.async { pip.disable() }
+    }
+
+    /// 画中画浮窗开关：开 = 示波器合进画面 + 小窗浮起来；关 = 回到普通播放器
+    func togglePiP() {
+        pip.attach(playerLayer: layerStore.layer)
+        pip.setEnabled(!pip.isEnabled, player: player)
     }
 
     /// 达芬奇式预设布局：波形在下、矢量在右、直方图在左上。
@@ -111,7 +133,7 @@ struct PlayerScreen: View {
                 Color.black.ignoresSafeArea()
 
                 // 直播画面
-                PlayerView(player: viewModel.player)
+                PlayerView(player: viewModel.player, layerStore: viewModel.layerStore)
                     .ignoresSafeArea()
 
                 // 伪彩色 / 斑马纹叠加层（和画面同比例缩放）
@@ -145,6 +167,16 @@ struct PlayerScreen: View {
                                 .foregroundColor(.white.opacity(0.7))
                         }
                         Spacer()
+                        Button { viewModel.togglePiP() } label: {
+                            Label("画中画浮窗", systemImage: "pip.enter")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(viewModel.pip.isEnabled ? .black : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(viewModel.pip.isEnabled ? MonitorTheme.accent : Color.black.opacity(0.5))
+                                .cornerRadius(8)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(MonitorTheme.hairline, lineWidth: 1))
+                        }
                         if viewModel.isFrozen {
                             Text("已冻结")
                                 .font(.system(size: 11, weight: .bold))
@@ -157,6 +189,14 @@ struct PlayerScreen: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
+
+                    // 画中画开不了时的一句话原因（平时不显示）
+                    if let pipError = viewModel.pip.errorMessage {
+                        Text(pipError)
+                            .font(.system(size: 11))
+                            .foregroundColor(.red)
+                            .padding(.horizontal, 12)
+                    }
 
                     // 曝光数字：高光溢出 / 死黑 / 平均亮度
                     if let scope = viewModel.grabber.scopeData {
@@ -245,6 +285,10 @@ struct PlayerScreen: View {
                 if viewModel.panels.isEmpty {
                     viewModel.applyDaVinciLayout(screenSize: geo.size)
                 }
+            }
+            .onDisappear {
+                // 离开播放器：小窗关掉、合成撤掉，回到普通播放器
+                viewModel.pip.disable()
             }
             .onReceive(adviceTimer) { _ in
                 // 约每秒按最新一帧刷新建议（画面进来之前不刷）
