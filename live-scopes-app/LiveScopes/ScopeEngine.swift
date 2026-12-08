@@ -25,6 +25,17 @@ struct ScopeData {
     let shadowClip: Float
     /// 平均亮度 0...255
     let meanLuma: Float
+    /// 平均 R/G/B 0...255（给偏色判断用）
+    let meanR: Float
+    let meanG: Float
+    let meanB: Float
+    /// 平均饱和度：每像素 (max(R,G,B) − min(R,G,B)) 的平均值，0 是全灰，越大颜色越艳
+    let meanSaturation: Float
+    /// 肤色均值相对肤色线（矢量示波器 123°）的角度偏差（度）：
+    /// 负 = 往红色方向偏，正 = 往黄色方向偏；肤色像素太少或颜色太淡时为 0
+    let skinDeviation: Float
+    /// 肤色候选像素占比（0...1）
+    let skinRatio: Float
 }
 
 /// 示波器计算：纯 CPU，不用 Metal 也够快。
@@ -48,6 +59,13 @@ enum ScopeEngine {
         var highlight = 0
         var shadow = 0
         var lumaSum: Float = 0
+        var rSum: Float = 0
+        var gSum: Float = 0
+        var bSum: Float = 0
+        var satSum: Float = 0
+        var skinUSum: Float = 0
+        var skinVSum: Float = 0
+        var skinCount = 0
 
         for y in 0..<height {
             for x in 0..<width {
@@ -57,6 +75,16 @@ enum ScopeEngine {
                 let b = Float(rgb[i + 2])
                 let lum = 0.299 * r + 0.587 * g + 0.114 * b
                 lumaSum += lum
+                rSum += r
+                gSum += g
+                bSum += b
+                satSum += max(r, g, b) - min(r, g, b)
+                // 肤色候选：暖色（R>G≥B）、亮度适中、饱和度适中
+                if r > g && g >= b && (r - b) >= 15 && (r - b) <= 110 && lum >= 50 && lum <= 220 {
+                    skinUSum += b - lum
+                    skinVSum += r - lum
+                    skinCount += 1
+                }
 
                 let col = min(waveformColumns - 1, x * waveformColumns / width)
                 let rowLuma = min(waveformRows - 1, Int(lum * Float(waveformRows) / 256))
@@ -93,6 +121,22 @@ enum ScopeEngine {
             return hist.map { $0 / maxV }
         }
 
+        // 肤色均值相对肤色线（矢量示波器 123°）的角度偏差：
+        // 肤色像素够多、颜色够浓才算，否则为 0（不判断）
+        var skinDeviation: Float = 0
+        if skinCount > 0 {
+            let meanU = skinUSum / Float(skinCount)
+            let meanV = skinVSum / Float(skinCount)
+            let magnitude = (meanU * meanU + meanV * meanV).squareRoot()
+            if magnitude >= 18 {
+                let angle = atan2(meanV, meanU) * 180 / Float.pi
+                var dev = angle - 123
+                while dev > 180 { dev -= 360 }
+                while dev < -180 { dev += 360 }
+                skinDeviation = dev
+            }
+        }
+
         return ScopeData(
             sampleWidth: width,
             sampleHeight: height,
@@ -107,7 +151,13 @@ enum ScopeEngine {
             histogramB: normalizeHist(histB),
             highlightClip: total > 0 ? Float(highlight) / Float(total) : 0,
             shadowClip: total > 0 ? Float(shadow) / Float(total) : 0,
-            meanLuma: total > 0 ? lumaSum / Float(total) : 0
+            meanLuma: total > 0 ? lumaSum / Float(total) : 0,
+            meanR: total > 0 ? rSum / Float(total) : 0,
+            meanG: total > 0 ? gSum / Float(total) : 0,
+            meanB: total > 0 ? bSum / Float(total) : 0,
+            meanSaturation: total > 0 ? satSum / Float(total) : 0,
+            skinDeviation: skinDeviation,
+            skinRatio: total > 0 ? Float(skinCount) / Float(total) : 0
         )
     }
 
