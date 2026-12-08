@@ -17,32 +17,42 @@ enum StreamResolver {
             return
         }
 
-        // 1) 直接就是 .m3u8 地址：不用解析，直接播
-        if let url = URL(string: text), LinkResolver.isDirectHLSURL(url) {
-            completion(.success(ResolvedStream(
-                url: text, title: "直接播放地址", platform: .direct, roomId: "", codecLabel: "HLS"
-            )))
-            return
-        }
-        if let url = URL(string: text), LinkResolver.isDirectFLVURL(url) {
-            completion(.failure(.flvOnly))
+        // 整段就是一个地址：直接按地址走
+        if let url = URL(string: text), url.scheme != nil {
+            resolveURL(url, completion: completion)
             return
         }
 
-        // 2) 从分享文本里抠链接
+        // 从分享文本里抠链接
         guard let url = LinkResolver.extractFirstURL(from: text) else {
             completion(.failure(.notALiveLink))
             return
         }
+        resolveURL(url, completion: completion)
+    }
 
+    /// 一个 URL 的分流。顺序有讲究：先认能直接播的地址（.m3u8/.mp4），
+    /// 再认抖音/快手直播间——因为 CDN 上的直连地址 host 也可能是 douyin.com，
+    /// 先按直播间走会把它当房间号解析，直接判死。
+    private static func resolveURL(_ url: URL, completion: @escaping (Result<ResolvedStream, ExtractError>) -> Void) {
+        // 1) 能直接播：.m3u8（HLS）、.mp4/.mov/.m4v，不解析直接播，并标出格式名
+        if let format = LinkResolver.directPlayableFormat(for: url) {
+            completion(.success(ResolvedStream(
+                url: url.absoluteString, title: "直接播放地址", platform: .direct, roomId: "", codecLabel: format
+            )))
+            return
+        }
+        // 2) 播不了的格式：一句话说清原因和该贴什么（放直播间判断前面，
+        // 直连的坏格式地址 host 也可能是平台域名，别让它先走进解析器）
+        if let reason = LinkResolver.unsupportedFormatReason(for: url) {
+            completion(.failure(.unsupportedFormat(reason)))
+            return
+        }
+        // 3) 抖音 / 快手直播间链接：走各自的解析器
         if LinkResolver.isDouyinURL(url) {
             resolveDouyin(url: url, completion: completion)
         } else if LinkResolver.isKuaishouURL(url) {
             resolveKuaishou(url: url, completion: completion)
-        } else if LinkResolver.isDirectHLSURL(url) {
-            completion(.success(ResolvedStream(
-                url: url.absoluteString, title: "直接播放地址", platform: .direct, roomId: "", codecLabel: "HLS"
-            )))
         } else {
             completion(.failure(.notALiveLink))
         }
@@ -126,7 +136,7 @@ enum StreamResolver {
                         title: room.title.isEmpty ? room.authorName : "\(room.authorName) · \(room.title)",
                         platform: .kuaishou,
                         roomId: authorId,
-                        codecLabel: "HLS"
+                        codecLabel: room.format
                     )))
                 }
             }
