@@ -63,7 +63,8 @@ struct FloatingScopesView: View {
                     .foregroundColor(.black)
                     .allowsHitTesting(false)
                 BroadcastPickerButton()
-                    .opacity(0.02)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(0.05)
             }
             .frame(maxWidth: .infinity, minHeight: 56)
 
