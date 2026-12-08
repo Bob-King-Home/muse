@@ -7,7 +7,7 @@ import UIKit
 enum ScopeImageRenderer {
     static let canvasSize = CGSize(width: 480, height: 360)
 
-    static func render(data: ScopeData, kind: FloatingScopeKind, waveformMode: FloatingWaveformMode) -> CGImage? {
+    static func render(data: ScopeData, kind: FloatingScopeKind, waveformMode: FloatingWaveformMode, advice: ScopeAdvice? = nil) -> CGImage? {
         let size = canvasSize
         // 强制 scale 1、opaque：扩展进程内存很严，别让系统按屏幕倍率（3x）渲染出 1440×1080 的大图
         let format = UIGraphicsImageRendererFormat()
@@ -23,7 +23,7 @@ enum ScopeImageRenderer {
             case .combo:
                 drawWaveform(cg, data: data, mode: waveformMode, rect: CGRect(x: 8, y: 8, width: 464, height: 190))
                 drawVectorscope(cg, data: data, rect: CGRect(x: 8, y: 206, width: 146, height: 146))
-                drawClipNumbers(cg, data: data, rect: CGRect(x: 162, y: 206, width: 310, height: 146))
+                drawClipNumbers(cg, data: data, advice: advice, rect: CGRect(x: 162, y: 206, width: 310, height: 146))
             case .waveform:
                 drawWaveform(cg, data: data, mode: waveformMode, rect: CGRect(x: 8, y: 8, width: 464, height: 344))
             case .vectorscope:
@@ -158,16 +158,28 @@ enum ScopeImageRenderer {
         }
     }
 
-    // MARK: - 溢出数字
+    // MARK: - 溢出数字 + 一句话建议
 
-    private static func drawClipNumbers(_ cg: CGContext, data: ScopeData, rect: CGRect) {
+    private static func drawClipNumbers(_ cg: CGContext, data: ScopeData, advice: ScopeAdvice?, rect: CGRect) {
         let highlight = String(format: "高光溢出 %.1f%%", data.highlightClip * 100)
         let shadow = String(format: "暗部死黑 %.1f%%", data.shadowClip * 100)
         let mean = "平均亮度 \(Int(data.meanLuma))"
         drawText(highlight, at: CGPoint(x: rect.minX, y: rect.minY + 6), size: 20, color: data.highlightClip > 0.02 ? .red : .white, bold: true)
         drawText(shadow, at: CGPoint(x: rect.minX, y: rect.minY + 44), size: 20, color: data.shadowClip > 0.02 ? .red : .white, bold: true)
         drawText(mean, at: CGPoint(x: rect.minX, y: rect.minY + 82), size: 20, color: .white, bold: true)
-        drawText("超 2% 标红", at: CGPoint(x: rect.minX, y: rect.minY + 120), size: 12, color: .white.withAlphaComponent(0.55))
+        // 最下面一行：有建议就显示最严重的一条（超长截断），没有就留原来的提示
+        if let advice {
+            let color: UIColor
+            switch advice.level {
+            case .severe: color = .red
+            case .notice: color = .orange
+            case .good: color = .green
+            }
+            let text = advice.text.count > 24 ? String(advice.text.prefix(24)) + "…" : advice.text
+            drawText(text, at: CGPoint(x: rect.minX, y: rect.minY + 120), size: 13, color: color, bold: true)
+        } else {
+            drawText("超 2% 标红", at: CGPoint(x: rect.minX, y: rect.minY + 120), size: 12, color: .white.withAlphaComponent(0.55))
+        }
     }
 
     // MARK: - 文字
