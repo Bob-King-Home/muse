@@ -15,7 +15,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -57,7 +57,7 @@ jobs:
   # 在云端模拟器里部署并验证：装上、打开、截图首页和悬浮页，
   # 不再拿用户的手机一遍遍试。截图作为产物上传，方便肉眼核对。
   sim-verify:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
