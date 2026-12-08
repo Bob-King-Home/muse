@@ -1,0 +1,55 @@
+# 在 GitHub 云端免费编译 LiveScopes（直播示波器），生成未签名的 .ipa
+# 不用 Mac、不用装 Xcode。编译出来是未签名的包，再用 AltStore / SideStore /
+# ESign / Scarlet 在手机上签名安装（免费 Apple ID，7 天过期要重签）。
+#
+# 用法：把 live-scopes-app 整个文件夹推到 GitHub 仓库后，
+# 在仓库的 Actions 页手动运行（Run workflow），产物 LiveScopes-unsigned-ipa
+# 就是未签名 IPA（保留 30 天）。
+#
+# 注意：工程没有 scheme 文件，xcodebuild 的 -derivedDataPath 必须配 -scheme 用，
+# 传了会直接报 exit 64。所以改用 -target + CONFIGURATION_BUILD_DIR 指定输出位置。
+name: Build LiveScopes unsigned IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build app (unsigned)
+        run: |
+          xcodebuild -project live-scopes-app/LiveScopes.xcodeproj \
+            -target LiveScopes \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify app built
+        run: |
+          ls -lh build/Release-iphoneos/LiveScopes.app/
+          ls build/Release-iphoneos/LiveScopes.app/douyin-parser.js
+          ls build/Release-iphoneos/LiveScopes.app/PlugIns/LiveScopesBroadcast.appex/
+
+      - name: Package IPA
+        run: |
+          APP_PATH="build/Release-iphoneos/LiveScopes.app"
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
+          zip -r LiveScopes-unsigned.ipa Payload
+          ls -lh LiveScopes-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveScopes-unsigned-ipa
+          path: LiveScopes-unsigned.ipa
+          retention-days: 30
