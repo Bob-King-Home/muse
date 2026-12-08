@@ -1,12 +1,18 @@
-import ReplayKit
 import SwiftUI
 
-/// 悬浮示波器（实验）：开着抖音/快手也能看示波器。
+/// 悬浮示波器：开着抖音/快手也能看示波器。
 /// 做法：系统录屏抓整个手机屏幕 → 广播扩展算示波器 → 画中画小窗浮在任何 App 上面。
 /// 注意：离开本页也不拆画中画控制器（FloatingScopesManager 是单例），
 /// 小窗不会因为退回首页就消失；想停就点“收起小窗”或小窗上的 ×。
+///
+/// 抓屏按钮的重构（v1.9）：以前用透明的 RPSystemBroadcastPickerView 盖在绿条上，
+/// 但选择器里真正能点的只是一个固定大小的小圆按钮，放大、盖层都扩不大可点区域，
+/// 点绿条边上永远没反应。现在界面上是普通大按钮，点了去按选择器内部的按钮，
+/// 系统列表照样弹出来；按不到就直接给一句提示，不会悄悄没反应。
 struct FloatingScopesView: View {
     @ObservedObject private var manager = FloatingScopesManager.shared
+    @StateObject private var pickerTrigger = BroadcastPickerTrigger()
+    @State private var pickerMessage: String?
 
     var body: some View {
         List {
@@ -48,25 +54,36 @@ struct FloatingScopesView: View {
         .listRowBackground(MonitorTheme.background)
     }
 
-    // MARK: 录屏 + 状态 + 开小窗
+    // MARK: 抓屏 + 状态 + 开小窗
 
     private var broadcastSection: some View {
         Section(header: MonitorTheme.sectionHeader("抓屏")) {
-            // 大录屏按钮：整个按钮区域就是系统录屏选择器，点哪里都弹出系统列表。
-            // 下面那层是按钮的样子，上面盖一层几乎透明的 RPSystemBroadcastPickerView 接手点击；
-            // 文字不拦截点击（allowsHitTesting(false)），点的是选择器本身。
-            ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(MonitorTheme.accent)
+            // 大绿按钮是普通按钮，整条都能点；点了去按藏起来的系统选择器内部按钮。
+            Button {
+                if pickerTrigger.present() {
+                    pickerMessage = "已打开选择器，选“直播示波器”开始抓屏"
+                } else {
+                    pickerMessage = "没弹出来？去控制中心长按录屏，选“直播示波器”"
+                }
+            } label: {
                 Text("点这里开始抓屏")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(.black)
-                    .allowsHitTesting(false)
-                BroadcastPickerButton()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .opacity(0.05)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background(MonitorTheme.accent)
+                    .cornerRadius(12)
             }
-            .frame(maxWidth: .infinity, minHeight: 56)
+            .buttonStyle(.plain)
+            // 藏起来的系统选择器：1×1，不占地方、不接点击，只提供内部按钮给上面按
+            HiddenBroadcastPicker(trigger: pickerTrigger)
+                .frame(width: 1, height: 1)
+                .clipped()
+
+            if let pickerMessage {
+                Text(pickerMessage)
+                    .font(.footnote)
+                    .foregroundColor(MonitorTheme.textSecondary)
+            }
 
             HStack {
                 Text("状态")
@@ -74,6 +91,13 @@ struct FloatingScopesView: View {
                 Spacer()
                 Text(manager.status.text)
                     .foregroundColor(manager.status == .pipActive ? MonitorTheme.accent : MonitorTheme.textPrimary)
+            }
+            HStack {
+                Text("共享容器")
+                    .foregroundColor(MonitorTheme.textPrimary)
+                Spacer()
+                Text(BroadcastShared.sharedContainerURL() == nil ? "打不开，小窗会没画面" : "正常")
+                    .foregroundColor(BroadcastShared.sharedContainerURL() == nil ? .orange : MonitorTheme.textSecondary)
             }
             if let lastFrameAt = manager.lastFrameAt {
                 HStack {
@@ -102,7 +126,7 @@ struct FloatingScopesView: View {
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(MonitorTheme.border, lineWidth: 1))
                 // 没抓屏时也能点，点了只给一句短提示（状态栏会显示“先点上面大按钮开始抓屏”）
             }
-            Text("列表里没有“直播示波器”：去控制中心长按录屏按钮选它。")
+            Text("也可以直接去控制中心长按录屏，选“直播示波器”。")
                 .font(.footnote)
                 .foregroundColor(MonitorTheme.textSecondary)
             Text("装在容器里不显示：要 SideStore 直接装，装完重启一次手机，再去控制中心看。")
@@ -139,23 +163,6 @@ struct FloatingScopesView: View {
         }
         .listRowBackground(MonitorTheme.background)
     }
-}
-
-// MARK: - 系统录屏选择器按钮
-
-/// RPSystemBroadcastPickerView：点一下弹出系统列表，选我们的广播扩展就开始抓屏。
-/// preferredExtension 直接选中“直播示波器”，用户不用在列表里找。
-/// 注意：这个视图自己带一个占满整个 bounds 的系统按钮，所以外层给它多大，
-/// 可点区域就有多大；别再把它缩成 60×44 的小框。
-struct BroadcastPickerButton: UIViewRepresentable {
-    func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
-        let picker = RPSystemBroadcastPickerView()
-        picker.preferredExtension = BroadcastShared.broadcastExtensionBundleID
-        picker.showsMicrophoneButton = false
-        return picker
-    }
-
-    func updateUIView(_ uiView: RPSystemBroadcastPickerView, context: Context) {}
 }
 
 // MARK: - 画中画源视图
