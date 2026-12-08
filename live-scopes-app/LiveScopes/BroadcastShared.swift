@@ -59,7 +59,7 @@ enum FloatingScopeKind: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .combo: return "组合（波形+矢量）"
+        case .combo: return "组合"
         case .waveform: return "波形图"
         case .vectorscope: return "矢量示波器"
         case .histogram: return "直方图"
