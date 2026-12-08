@@ -42,10 +42,10 @@ final class FloatingScopesManager: NSObject, ObservableObject {
 
         var text: String {
             switch self {
-            case .idle: return "还没开始"
-            case .waitingBroadcast: return "等你点下面的录屏按钮，开始抓屏"
-            case .broadcasting: return "抓屏中，收到画面就能开小窗"
-            case .pipActive: return "小窗已浮在其他 App 上面"
+            case .idle: return "还没开始抓屏"
+            case .waitingBroadcast: return "先点上面大按钮开始抓屏"
+            case .broadcasting: return "抓屏中"
+            case .pipActive: return "小窗已浮起来"
             case .error(let message): return message
             }
         }
@@ -148,6 +148,11 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         self.callVC = callVC
         self.contentView = contentView
         self.pipController = controller
+        // 共享容器打不开（免费证书重签时 App Groups 被 stripped 的常见表现），
+        // 扩展写不进帧、主 App 读不到帧，小窗会一直没画面：直接在状态里说明。
+        if BroadcastShared.sharedContainerURL() == nil, status == .idle {
+            status = .error("共享容器打不开，悬浮可能没画面")
+        }
         // 等画中画就绪再开（参考文章第 2 节：没就绪就调 start 会静默失败）
         pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
             self?.maybeAutoStart()
@@ -165,7 +170,14 @@ final class FloatingScopesManager: NSObject, ObservableObject {
 
     // MARK: - 流程
 
-    /// 用户点了“开始悬浮小窗”。
+    /// 进悬浮页就备好自动开小窗：一键式流程——用户只点大录屏按钮开始抓屏，
+    /// 抓屏一来、第一帧一到，小窗自己浮起来，不用再点一次“开始悬浮小窗”。
+    /// 明确点过“收起小窗”后不自动开（stopFloating 会把 pendingAutoStart 关掉）。
+    func armAutoStart() {
+        pendingAutoStart = true
+    }
+
+    /// 用户点了“开始悬浮小窗”（次要操作）。
     func startFloating() {
         prepareIfNeeded()
         if isBroadcasting {
@@ -212,8 +224,11 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     private func maybeAutoStart() {
         // KVO 回调不一定在主线程，画中画的操作必须回主线程
         DispatchQueue.main.async { [weak self] in
-            guard let self,
-                  self.pendingAutoStart,
+            guard let self else { return }
+            // onAppear 可能跑在预览渲染（源视图就绪）之前，控制器还没建出来：
+            // 这里再补建一次，源视图就绪后就能建，首帧到了直接开小窗。
+            self.prepareIfNeeded()
+            guard self.pendingAutoStart,
                   self.isBroadcasting,
                   self.hasFirstFrame,
                   let controller = self.pipController,
@@ -335,7 +350,7 @@ extension FloatingScopesManager: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         pendingAutoStart = false
-        status = .error("小窗没能浮起来（\(error.localizedDescription)），回主界面重试一次")
+        status = .error("小窗没能浮起来，回来重试一次")
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {}
