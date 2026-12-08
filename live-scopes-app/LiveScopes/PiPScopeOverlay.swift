@@ -14,7 +14,7 @@ enum ScopeOverlayRenderer {
     /// 底条在画面里的高度占比（画面高度的 22%）
     static let stripHeightRatio: CGFloat = 0.22
     /// 波形绿：和 MonitorTheme.accent 同一个绿
-    private static let waveGreen = UIColor(red: 0.16, green: 0.60, blue: 0.36)
+    private static let waveGreen = UIColor(red: 0.16, green: 0.60, blue: 0.36, alpha: 1.0)
 
     static func render(data: ScopeData, size: CGSize) -> CGImage? {
         let w = size.width
