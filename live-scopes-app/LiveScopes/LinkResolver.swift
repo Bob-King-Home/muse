@@ -4,8 +4,9 @@ import Foundation
 /// 抖音部分复用已验证的逻辑；快手和直接地址是新增的。
 enum LinkResolver {
     /// 从一段分享文本（可能混着中文、标题、链接）里找出第一个链接。
+    /// 也认 rtmp:// 和 rtsp://：播不了也要能抠出来，给一句原因，别让用户猜。
     static func extractFirstURL(from text: String) -> URL? {
-        let pattern = #"https?://[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]+"#
+        let pattern = #"(?:https?|rtmp|rtsp)://[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%]+"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
         for match in regex.matches(in: text, range: range) {
@@ -71,5 +72,35 @@ enum LinkResolver {
 
     static func isDirectFLVURL(_ url: URL) -> Bool {
         url.path.lowercased().hasSuffix(".flv")
+    }
+
+    /// 直接粘贴的 MP4 家族地址（.mp4/.mov/.m4v）：AVPlayer 原生支持，HTTP 渐进式直接播。
+    static func isDirectMP4URL(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return path.hasSuffix(".mp4") || path.hasSuffix(".mov") || path.hasSuffix(".m4v")
+    }
+
+    /// 能直接播的格式名：HLS / MP4；播不了的返回 nil（原因见 unsupportedFormatReason）。
+    /// 注意：path 不含 ? 后面的查询参数，带签名的地址也能认出来。
+    static func directPlayableFormat(for url: URL) -> String? {
+        if isDirectHLSURL(url) { return "HLS" }
+        if isDirectMP4URL(url) { return "MP4" }
+        return nil
+    }
+
+    /// iPhone 播不了的格式，一句话原因；能播的、或看不出来的返回 nil。
+    static func unsupportedFormatReason(for url: URL) -> String? {
+        switch url.scheme?.lowercased() {
+        case "rtmp": return "RTMP iPhone 播不了，贴 HLS（.m3u8）地址"
+        case "rtsp": return "RTSP iPhone 播不了，贴 HLS（.m3u8）地址"
+        default: break
+        }
+        let path = url.path.lowercased()
+        if path.hasSuffix(".flv") { return "FLV iPhone 播不了，贴 HLS（.m3u8）地址" }
+        if path.hasSuffix(".mpd") { return "DASH（.mpd）iPhone 播不了，贴 HLS（.m3u8）地址" }
+        if path.hasSuffix(".mkv") { return "MKV iPhone 播不了，贴 HLS（.m3u8）或 MP4 地址" }
+        if path.hasSuffix(".avi") { return "AVI iPhone 播不了，贴 HLS（.m3u8）或 MP4 地址" }
+        if path.hasSuffix(".webm") { return "WebM iPhone 播不了，贴 HLS（.m3u8）或 MP4 地址" }
+        return nil
     }
 }
