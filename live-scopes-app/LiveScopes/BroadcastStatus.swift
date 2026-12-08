@@ -30,7 +30,7 @@ final class BroadcastStatusObserver: ObservableObject {
             { _, observer, cfName, _, _ in
                 guard let observer else { return }
                 let status = Unmanaged<BroadcastStatusObserver>.fromOpaque(observer).takeUnretainedValue()
-                let nameString = (cfName as String?) ?? ""
+                let nameString = cfName.map { $0.rawValue as String } ?? ""
                 Task { @MainActor in
                     status.handleNotification(nameString)
                 }
