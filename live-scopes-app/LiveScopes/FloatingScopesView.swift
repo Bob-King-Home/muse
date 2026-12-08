@@ -14,7 +14,11 @@ struct FloatingScopesView: View {
             broadcastSection
             previewSection
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(MonitorTheme.background)
+        .listRowSeparatorTint(MonitorTheme.hairline)
+        .preferredColorScheme(.dark)
         .navigationTitle("悬浮示波器")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -27,7 +31,7 @@ struct FloatingScopesView: View {
     // MARK: 小窗里显示什么（进画中画之前选好）
 
     private var kindSection: some View {
-        Section(header: Text("小窗里显示什么")) {
+        Section(header: MonitorTheme.sectionHeader("小窗里显示什么")) {
             Picker("示波器", selection: $manager.scopeKind) {
                 ForEach(FloatingScopeKind.allCases, id: \.self) { kind in
                     Text(kind.label).tag(kind)
@@ -41,18 +45,19 @@ struct FloatingScopesView: View {
             }
             .pickerStyle(.segmented)
         }
+        .listRowBackground(MonitorTheme.background)
     }
 
     // MARK: 录屏 + 状态 + 开小窗
 
     private var broadcastSection: some View {
-        Section(header: Text("抓屏")) {
+        Section(header: MonitorTheme.sectionHeader("抓屏")) {
             // 大录屏按钮：整个按钮区域就是系统录屏选择器，点哪里都弹出系统列表。
             // 下面那层是按钮的样子，上面盖一层几乎透明的 RPSystemBroadcastPickerView 接手点击；
             // 文字不拦截点击（allowsHitTesting(false)），点的是选择器本身。
             ZStack {
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(red: 0, green: 0.9, blue: 0.63))
+                    .fill(MonitorTheme.accent)
                 Text("点这里开始抓屏")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(.black)
@@ -64,16 +69,18 @@ struct FloatingScopesView: View {
 
             HStack {
                 Text("状态")
+                    .foregroundColor(MonitorTheme.textPrimary)
                 Spacer()
                 Text(manager.status.text)
-                    .foregroundColor(manager.status == .pipActive ? .green : .primary)
+                    .foregroundColor(manager.status == .pipActive ? MonitorTheme.accent : MonitorTheme.textPrimary)
             }
             if let lastFrameAt = manager.lastFrameAt {
                 HStack {
                     Text("上次收到画面")
+                        .foregroundColor(MonitorTheme.textPrimary)
                     Spacer()
                     Text(lastFrameAt, style: .relative)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(MonitorTheme.textSecondary)
                 }
             }
 
@@ -85,22 +92,29 @@ struct FloatingScopesView: View {
                 Button("开始悬浮小窗") {
                     manager.startFloating()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(MonitorTheme.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(MonitorTheme.panel)
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(MonitorTheme.border, lineWidth: 1))
                 // 没抓屏时也能点，点了只给一句短提示（状态栏会显示“先点上面大按钮开始抓屏”）
             }
             Text("列表里没有“直播示波器”：去控制中心长按录屏按钮选它。")
                 .font(.footnote)
-                .foregroundColor(.secondary)
+                .foregroundColor(MonitorTheme.textSecondary)
             Text("停录屏：点顶部红条 → 停止。")
                 .font(.footnote)
-                .foregroundColor(.secondary)
+                .foregroundColor(MonitorTheme.textSecondary)
         }
+        .listRowBackground(MonitorTheme.background)
     }
 
     // MARK: 预览（画中画退回来的落点 + 最新一帧）
 
     private var previewSection: some View {
-        Section(header: Text("小窗预览")) {
+        Section(header: MonitorTheme.sectionHeader("小窗预览")) {
             ZStack {
                 // 画中画的源视图：小窗关掉时会落回这个位置，必须一直在界面里
                 PiPSourceView(manager: manager)
@@ -111,7 +125,7 @@ struct FloatingScopesView: View {
                 } else {
                     Text(manager.isBroadcasting ? "抓屏中，等第一帧画面…" : "还没开始抓屏")
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(MonitorTheme.textSecondary)
                 }
             }
             .frame(height: 200)
@@ -119,6 +133,7 @@ struct FloatingScopesView: View {
             .background(Color.black)
             .cornerRadius(8)
         }
+        .listRowBackground(MonitorTheme.background)
     }
 }
 
