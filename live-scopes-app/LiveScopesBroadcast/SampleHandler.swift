@@ -70,10 +70,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
               let sampled = Self.sample(buffer: pixelBuffer, targetWidth: 320) else { return }
         let scope = ScopeEngine.compute(rgb: sampled.rgb, width: sampled.width, height: sampled.height)
+        // 智能建议：纯规则算一下，O(1) 的标量判断，扩展里负担忽略不计
+        let topAdvice = ScopeAdvisor.analyze(data: scope).first
         let defaults = BroadcastShared.sharedDefaults()
         let kind = FloatingScopeKind(rawValue: defaults.string(forKey: BroadcastShared.pipScopeKindKey) ?? "") ?? .combo
         let waveMode = FloatingWaveformMode(rawValue: defaults.string(forKey: BroadcastShared.pipWaveformModeKey) ?? "") ?? .luma
-        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode),
+        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode, advice: topAdvice),
               let png = UIImage(cgImage: cgImage).pngData(),
               let dir = BroadcastShared.sharedContainerURL() else { return }
         do {
