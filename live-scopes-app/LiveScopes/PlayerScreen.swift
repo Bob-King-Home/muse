@@ -133,6 +133,7 @@ struct PlayerScreen: View {
                                 .padding(8)
                                 .background(Color.black.opacity(0.5))
                                 .clipShape(Circle())
+                                .overlay(Circle().stroke(MonitorTheme.hairline, lineWidth: 1))
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(stream.title)
@@ -231,8 +232,9 @@ struct PlayerScreen: View {
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(Color.white.opacity(0.2))
+                                .background(Color.white.opacity(0.10))
                                 .cornerRadius(8)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(MonitorTheme.hairline, lineWidth: 1))
                         }
                     }
                     .padding(.horizontal, 12)
@@ -298,6 +300,7 @@ struct PlayerScreen: View {
         .padding(.vertical, 4)
         .background(Color.black.opacity(0.55))
         .cornerRadius(6)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(MonitorTheme.hairline, lineWidth: 1))
     }
 
     private func toolButton(title: String, icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
@@ -307,8 +310,9 @@ struct PlayerScreen: View {
                 .foregroundColor(active ? .black : .white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(active ? Color(red: 0, green: 0.9, blue: 0.63) : Color.white.opacity(0.2))
+                .background(active ? MonitorTheme.accent : Color.white.opacity(0.10))
                 .cornerRadius(8)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(MonitorTheme.hairline, lineWidth: 1))
         }
     }
 }
@@ -335,7 +339,7 @@ struct AdvicePanelView: View {
             HStack(spacing: 6) {
                 Image(systemName: "lightbulb.fill")
                     .font(.system(size: 11))
-                    .foregroundColor(.yellow)
+                    .foregroundColor(MonitorTheme.accent)
                 Text("智能建议")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white)
@@ -401,7 +405,7 @@ struct AdvicePanelView: View {
         .frame(width: panelWidth)
         .background(Color.black.opacity(0.35))
         .cornerRadius(10)
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(MonitorTheme.border, lineWidth: 1))
         .offset(offset)
     }
 
@@ -409,7 +413,7 @@ struct AdvicePanelView: View {
         switch level {
         case .severe: return .red
         case .notice: return .orange
-        case .good: return .green
+        case .good: return MonitorTheme.accent
         }
     }
 }
