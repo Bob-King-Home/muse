@@ -1,4 +1,5 @@
 import ReplayKit
+import SwiftUI
 import UIKit
 
 /// 系统录屏选择器的程序化触发器。
