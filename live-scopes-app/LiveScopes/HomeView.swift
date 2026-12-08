@@ -177,7 +177,7 @@ struct HomeView: View {
                     Text("悬浮示波器")
                         .font(.system(size: 15))
                         .foregroundColor(MonitorTheme.textPrimary)
-                    Text("开着抖音也能看：抓屏算示波器，小窗浮在任何 App 上面。")
+                    Text(EnvironmentDetector.isRunningInLiveContainer ? "容器里浮窗不可用。" : "开着抖音也能看：抓屏算示波器，小窗浮在任何 App 上面。")
                         .font(.system(size: 12))
                         .foregroundColor(MonitorTheme.textSecondary)
                 }
