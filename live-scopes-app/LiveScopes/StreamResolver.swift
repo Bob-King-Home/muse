@@ -115,29 +115,70 @@ enum StreamResolver {
         }
     }
 
-    // MARK: - 快手（按公开结构实现，未实测）
+    // MARK: - 快手
 
     private static func resolveKuaishou(url: URL, completion: @escaping (Result<ResolvedStream, ExtractError>) -> Void) {
         let work: (URL) -> Void = { finalURL in
-            guard let authorId = LinkResolver.kuaishouAuthorId(from: finalURL) else {
-                completion(.failure(.notALiveLink))
+            // 长地址 live.kuaishou.com/u/<作者ID>：走 WKWebView 那条老路
+            if let authorId = LinkResolver.kuaishouAuthorId(from: finalURL) {
+                let resolver = KuaishouResolver()
+                activeTasks.append(resolver)
+                resolver.resolve(authorId: authorId) { result in
+                    activeTasks.removeAll { $0 === resolver }
+                    switch result {
+                    case .failure(let error):
+                        completion(.failure(error))
+                    case .success(let room):
+                        completion(.success(ResolvedStream(
+                            url: room.streamURL,
+                            title: room.title.isEmpty ? room.authorName : "\(room.authorName) · \(room.title)",
+                            platform: .kuaishou,
+                            roomId: authorId,
+                            codecLabel: room.format
+                        )))
+                    }
+                }
                 return
             }
-            let resolver = KuaishouResolver()
-            activeTasks.append(resolver)
-            resolver.resolve(authorId: authorId) { result in
-                activeTasks.removeAll { $0 === resolver }
+            // 短链跳到的中间页（v.m.chenzhongtech.com/...）：直接从页面 HTML 抠 .m3u8
+            let pageResolver = KuaishouPageResolver()
+            activeTasks.append(pageResolver)
+            pageResolver.resolve(pageURL: finalURL) { result in
+                activeTasks.removeAll { $0 === pageResolver }
                 switch result {
-                case .failure(let error):
-                    completion(.failure(error))
                 case .success(let room):
                     completion(.success(ResolvedStream(
                         url: room.streamURL,
-                        title: room.title.isEmpty ? room.authorName : "\(room.authorName) · \(room.title)",
+                        title: room.title,
                         platform: .kuaishou,
-                        roomId: authorId,
-                        codecLabel: room.format
+                        roomId: userId(from: finalURL) ?? "",
+                        codecLabel: "HLS"
                     )))
+                case .failure(.noData):
+                    // 页面里没抠到流：地址里有 userId 就回退到 WKWebView 那条路
+                    if let authorId = userId(from: finalURL) {
+                        let resolver = KuaishouResolver()
+                        activeTasks.append(resolver)
+                        resolver.resolve(authorId: authorId) { result in
+                            activeTasks.removeAll { $0 === resolver }
+                            switch result {
+                            case .failure(let error):
+                                completion(.failure(error))
+                            case .success(let room):
+                                completion(.success(ResolvedStream(
+                                    url: room.streamURL,
+                                    title: room.title.isEmpty ? room.authorName : "\(room.authorName) · \(room.title)",
+                                    platform: .kuaishou,
+                                    roomId: authorId,
+                                    codecLabel: room.format
+                                )))
+                            }
+                        }
+                    } else {
+                        completion(.failure(.noData))
+                    }
+                case .failure(let error):
+                    completion(.failure(error))
                 }
             }
         }
@@ -152,5 +193,11 @@ enum StreamResolver {
         } else {
             work(url)
         }
+    }
+
+    /// 中间页地址里的 userId 参数（快手作者 ID），用来回退到 WKWebView 解析。
+    private static func userId(from url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "userId" })?.value
     }
 }
