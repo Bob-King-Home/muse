@@ -11,6 +11,8 @@ final class PlayerViewModel: ObservableObject {
     let stats = StatsCollector()
     /// 画中画浮窗：示波器合进画面，用系统小窗浮在任何 App 上面（不需要录屏扩展）
     let pip = PiPScopeManager()
+    /// 视频通话画中画浮窗（新试验）：播放器 + 示波器 UIView 直接进系统小窗，不经过合成
+    let videoCallPip = VideoCallPiPManager()
     /// 播放器画面的 AVPlayerLayer（画中画控制器要挂在它上面）
     let layerStore = PlayerLayerStore()
 
@@ -50,10 +52,19 @@ final class PlayerViewModel: ObservableObject {
         pip.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // 视频通话画中画同理
+        videoCallPip.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         // 新一帧示波器数据来了，画中画开着就画进底条（里面有节流，约 6fps）
         grabber.$scopeData
             .compactMap { $0 }
             .sink { [weak self] data in self?.pip.updateOverlay(data: data) }
+            .store(in: &cancellables)
+        // 新试验的浮窗同理：开着就把底条图贴到小窗里
+        grabber.$scopeData
+            .compactMap { $0 }
+            .sink { [weak self] data in self?.videoCallPip.updateOverlay(data: data) }
             .store(in: &cancellables)
         if let url = URL(string: stream.url) {
             let item = AVPlayerItem(url: url)
@@ -73,12 +84,25 @@ final class PlayerViewModel: ObservableObject {
         // 界面没走 onDisappear 就被释放时，也要把小窗关掉、把合成撤掉
         let pip = self.pip
         DispatchQueue.main.async { pip.disable() }
+        let vcpip = self.videoCallPip
+        DispatchQueue.main.async { vcpip.disable() }
     }
 
     /// 画中画浮窗开关：开 = 示波器合进画面 + 小窗浮起来；关 = 回到普通播放器
     func togglePiP() {
         pip.attach(playerLayer: layerStore.layer)
         pip.setEnabled(!pip.isEnabled, player: player)
+    }
+
+    /// 视频通话画中画浮窗开关（新试验）：开 = 播放器 + 示波器直接进系统小窗。
+    /// 两个浮窗同时只能开一个：开新的就先关合成路线的。
+    func toggleVideoCallPiP() {
+        if videoCallPip.isEnabled {
+            videoCallPip.setEnabled(false, player: player)
+        } else {
+            pip.disable()
+            videoCallPip.setEnabled(true, player: player)
+        }
     }
 
     /// 达芬奇式预设布局：波形在下、矢量在右、直方图在左上。
@@ -177,6 +201,16 @@ struct PlayerScreen: View {
                                 .cornerRadius(8)
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(MonitorTheme.hairline, lineWidth: 1))
                         }
+                        Button { viewModel.toggleVideoCallPiP() } label: {
+                            Label("浮窗（新试验）", systemImage: "pip.enter")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(viewModel.videoCallPip.isEnabled ? .black : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(viewModel.videoCallPip.isEnabled ? MonitorTheme.accent : Color.black.opacity(0.5))
+                                .cornerRadius(8)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(MonitorTheme.hairline, lineWidth: 1))
+                        }
                         if viewModel.isFrozen {
                             Text("已冻结")
                                 .font(.system(size: 11, weight: .bold))
@@ -193,6 +227,12 @@ struct PlayerScreen: View {
                     // 画中画开不了时的一句话原因（平时不显示）
                     if let pipError = viewModel.pip.errorMessage {
                         Text(pipError)
+                            .font(.system(size: 11))
+                            .foregroundColor(.red)
+                            .padding(.horizontal, 12)
+                    }
+                    if let vcError = viewModel.videoCallPip.errorMessage {
+                        Text(vcError)
                             .font(.system(size: 11))
                             .foregroundColor(.red)
                             .padding(.horizontal, 12)
@@ -289,6 +329,7 @@ struct PlayerScreen: View {
             .onDisappear {
                 // 离开播放器：小窗关掉、合成撤掉，回到普通播放器
                 viewModel.pip.disable()
+                viewModel.videoCallPip.disable()
             }
             .onReceive(adviceTimer) { _ in
                 // 约每秒按最新一帧刷新建议（画面进来之前不刷）
