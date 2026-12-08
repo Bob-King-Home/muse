@@ -1,0 +1,155 @@
+import CoreVideo
+import ReplayKit
+import UIKit
+
+/// 广播扩展：抓整个手机屏幕的画面，算示波器，写进 App Group 共享容器。
+///
+/// 内存限制很严（扩展进程只有几十 MB），所以：
+/// - 最多每 0.2 秒处理一帧（约 5fps），忙就跳过；
+/// - 帧先下采样到 320 宽再算；
+/// - 每帧都用 autoreleasepool 包起来，不存大图，只写一张 480×360 的 PNG。
+final class SampleHandler: RPBroadcastSampleHandler {
+
+    private let workQueue = DispatchQueue(label: "livescopes.broadcast", qos: .userInitiated)
+    private let busyLock = NSLock()
+    private var busy = false
+    private var lastProcessTime = Date.distantPast
+    private let minInterval: TimeInterval = 0.2
+    private var sequence = 0
+
+    override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        setBroadcasting(true)
+    }
+
+    override func broadcastPaused() {
+        setBroadcasting(false)
+    }
+
+    override func broadcastResumed() {
+        setBroadcasting(true)
+    }
+
+    override func broadcastFinished() {
+        setBroadcasting(false)
+        // 删掉最后一帧，免得主 App 拿旧图当新画面
+        if let url = BroadcastShared.sharedContainerURL()?.appendingPathComponent(BroadcastShared.frameFileName) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func setBroadcasting(_ value: Bool) {
+        let defaults = BroadcastShared.sharedDefaults()
+        defaults.set(value, forKey: BroadcastShared.isBroadcastingKey)
+        defaults.synchronize()
+        BroadcastShared.postNotification(BroadcastShared.broadcastStateDidChange)
+    }
+
+    override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        // 只要画面，不要声音
+        guard sampleBufferType == .video else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastProcessTime) >= minInterval else { return }
+        busyLock.lock()
+        guard !busy else { busyLock.unlock(); return }
+        busy = true
+        busyLock.unlock()
+        lastProcessTime = now
+        workQueue.async { [weak self] in
+            defer {
+                self?.busyLock.lock()
+                self?.busy = false
+                self?.busyLock.unlock()
+            }
+            autoreleasepool {
+                self?.processFrame(sampleBuffer)
+            }
+        }
+    }
+
+    private func processFrame(_ sampleBuffer: CMSampleBuffer) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let sampled = Self.sample(buffer: pixelBuffer, targetWidth: 320) else { return }
+        let scope = ScopeEngine.compute(rgb: sampled.rgb, width: sampled.width, height: sampled.height)
+        let defaults = BroadcastShared.sharedDefaults()
+        let kind = FloatingScopeKind(rawValue: defaults.string(forKey: BroadcastShared.pipScopeKindKey) ?? "") ?? .combo
+        let waveMode = FloatingWaveformMode(rawValue: defaults.string(forKey: BroadcastShared.pipWaveformModeKey) ?? "") ?? .luma
+        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode),
+              let png = UIImage(cgImage: cgImage).pngData(),
+              let dir = BroadcastShared.sharedContainerURL() else { return }
+        do {
+            try png.write(to: dir.appendingPathComponent(BroadcastShared.frameFileName), options: [.atomic])
+            sequence += 1
+            defaults.set(sequence, forKey: BroadcastShared.frameSequenceKey)
+            defaults.set(Date().timeIntervalSince1970, forKey: BroadcastShared.frameUpdatedAtKey)
+            defaults.synchronize()
+            BroadcastShared.postNotification(BroadcastShared.frameDidUpdate)
+        } catch {
+            // 写失败就跳过这帧，别崩
+        }
+    }
+
+    // MARK: - 采样（BGRA 和 420YpCbCr 双平面都处理，录屏给哪种格式都不怕）
+
+    private static func sample(buffer: CVPixelBuffer, targetWidth: Int) -> (rgb: [UInt8], width: Int, height: Int)? {
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let step = max(1, width / targetWidth)
+        let outW = width / step
+        let outH = height / step
+        guard outW > 0, outH > 0 else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        var rgb = [UInt8](repeating: 0, count: outW * outH * 3)
+        if format == kCVPixelFormatType_32BGRA {
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<outH {
+                for x in 0..<outW {
+                    let offset = (y * step) * bytesPerRow + (x * step) * 4
+                    let dst = (y * outW + x) * 3
+                    rgb[dst] = ptr[offset + 2]     // R
+                    rgb[dst + 1] = ptr[offset + 1] // G
+                    rgb[dst + 2] = ptr[offset]     // B
+                }
+            }
+        } else if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
+            guard let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+                  let cBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+            let yRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            let cRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+            let yPtr = yBase.assumingMemoryBound(to: UInt8.self)
+            let cPtr = cBase.assumingMemoryBound(to: UInt8.self)
+            let fullRange = (format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+            for y in 0..<outH {
+                for x in 0..<outW {
+                    let srcX = x * step
+                    let srcY = y * step
+                    let yy = Float(yPtr[srcY * yRow + srcX])
+                    let cb = Float(cPtr[(srcY / 2) * cRow + (srcX / 2) * 2])
+                    let cr = Float(cPtr[(srcY / 2) * cRow + (srcX / 2) * 2 + 1])
+                    let r, g, b: Float
+                    if fullRange {
+                        r = yy + 1.402 * (cr - 128)
+                        g = yy - 0.344136 * (cb - 128) - 0.714136 * (cr - 128)
+                        b = yy + 1.772 * (cb - 128)
+                    } else {
+                        let yScaled = (yy - 16) * (255.0 / 219.0)
+                        r = yScaled + 1.596 * (cr - 128)
+                        g = yScaled - 0.391 * (cb - 128) - 0.813 * (cr - 128)
+                        b = yScaled + 2.018 * (cb - 128)
+                    }
+                    let dst = (y * outW + x) * 3
+                    rgb[dst] = UInt8(max(0, min(255, r)))
+                    rgb[dst + 1] = UInt8(max(0, min(255, g)))
+                    rgb[dst + 2] = UInt8(max(0, min(255, b)))
+                }
+            }
+        } else {
+            return nil
+        }
+        return (rgb, outW, outH)
+    }
+}
