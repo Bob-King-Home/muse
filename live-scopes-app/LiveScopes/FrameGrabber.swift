@@ -54,7 +54,7 @@ final class FrameGrabber: ObservableObject {
 
     private func tick() {
         guard !isFrozen,
-              let player, let output else { return }
+              let player, let output = videoOutput else { return }
         let time = player.currentTime()
         guard time != lastSampleTime,
               output.hasNewPixelBuffer(forItemTime: time),
