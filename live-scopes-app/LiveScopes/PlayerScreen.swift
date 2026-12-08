@@ -7,6 +7,8 @@ final class PlayerViewModel: ObservableObject {
     let stream: ResolvedStream
     let player: AVPlayer
     let grabber = FrameGrabber()
+    /// 信号统计：分辨率 / 帧率 / 码率 / 丢帧 / 卡顿，约 2 秒刷新一次
+    let stats = StatsCollector()
 
     private var cancellables = Set<AnyCancellable>()
 
@@ -36,10 +38,15 @@ final class PlayerViewModel: ObservableObject {
         grabber.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // 信号统计同理
+        stats.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         if let url = URL(string: stream.url) {
             let item = AVPlayerItem(url: url)
             player.replaceCurrentItem(with: item)
             grabber.start(player: player, item: item)
+            stats.start(player: player, item: item)
             player.play()
         } else {
             loadError = "这个播放地址打不开"
@@ -49,6 +56,7 @@ final class PlayerViewModel: ObservableObject {
     deinit {
         player.pause()
         grabber.stop()
+        stats.stop()
     }
 
     /// 达芬奇式预设布局：波形在下、矢量在右、直方图在左上。
@@ -86,6 +94,11 @@ struct PlayerScreen: View {
     @StateObject private var viewModel: PlayerViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var playFailedMessage: String?
+
+    /// 智能建议：约每秒按最新一帧刷新一次
+    @State private var advice: [ScopeAdvice] = []
+    @State private var showAdvicePanel = true
+    @State private var adviceTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     init(stream: ResolvedStream) {
         self.stream = stream
@@ -153,12 +166,41 @@ struct PlayerScreen: View {
                         }
                         .padding(.horizontal, 12)
                     }
+
+                    // 信号：分辨率 / 帧率 / 码率 / 丢帧 / 卡不卡（有数据才显示）
+                    if viewModel.stats.stats.hasData {
+                        HStack(spacing: 12) {
+                            if let res = viewModel.stats.stats.resolutionText {
+                                statChip(title: "分辨率", value: res, warn: false)
+                            }
+                            if let fps = viewModel.stats.stats.frameRateText {
+                                statChip(title: "帧率", value: fps, warn: false)
+                            }
+                            if let bitrate = viewModel.stats.stats.bitrateText {
+                                statChip(title: "码率", value: bitrate, warn: viewModel.stats.lowBitrateAdvice() != nil)
+                            }
+                            statChip(title: "丢帧", value: "\(viewModel.stats.stats.droppedFrames)", warn: viewModel.stats.stats.droppedFrames > 30)
+                            statChip(title: "状态", value: viewModel.stats.stats.stalled ? "卡顿" : "流畅", warn: viewModel.stats.stats.stalled)
+                        }
+                        .padding(.horizontal, 12)
+                    }
                 }
 
                 // 悬浮示波器面板
                 ForEach($viewModel.panels) { $panel in
                     ScopePanelView(panel: $panel, data: viewModel.grabber.scopeData) {
                         viewModel.removePanel(id: $panel.wrappedValue.id)
+                    }
+                }
+
+                // 智能建议面板
+                if showAdvicePanel {
+                    AdvicePanelView(
+                        advice: advice,
+                        hasData: viewModel.grabber.scopeData != nil,
+                        panelWidth: min(340, geo.size.width - 16)
+                    ) {
+                        showAdvicePanel = false
                     }
                 }
 
@@ -182,6 +224,7 @@ struct PlayerScreen: View {
                             Button("波形图") { viewModel.addPanel(kind: .waveform, screenSize: geo.size) }
                             Button("矢量示波器") { viewModel.addPanel(kind: .vectorscope, screenSize: geo.size) }
                             Button("直方图") { viewModel.addPanel(kind: .histogram, screenSize: geo.size) }
+                            Button("智能建议") { showAdvicePanel = true }
                         } label: {
                             Label("加面板", systemImage: "plus.circle.fill")
                                 .font(.system(size: 13, weight: .semibold))
@@ -199,6 +242,22 @@ struct PlayerScreen: View {
             .onAppear {
                 if viewModel.panels.isEmpty {
                     viewModel.applyDaVinciLayout(screenSize: geo.size)
+                }
+            }
+            .onReceive(adviceTimer) { _ in
+                // 约每秒按最新一帧刷新建议（画面进来之前不刷）
+                if let scope = viewModel.grabber.scopeData {
+                    var list = ScopeAdvisor.analyze(data: scope)
+                    // 码率偏低（1080p 档 < 2Mbps）：全景容易糊，放最前面；
+                    // “都正常”那条有问题在身就别留了，最多还是 3 条
+                    if let bitrateAdvice = viewModel.stats.lowBitrateAdvice() {
+                        if list.count == 1, list[0].level == .good {
+                            list = []
+                        }
+                        list.insert(bitrateAdvice, at: 0)
+                        list = Array(list.prefix(3))
+                    }
+                    advice = list
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { note in
@@ -250,6 +309,107 @@ struct PlayerScreen: View {
                 .padding(.vertical, 8)
                 .background(active ? Color(red: 0, green: 0.9, blue: 0.63) : Color.white.opacity(0.2))
                 .cornerRadius(8)
+        }
+    }
+}
+
+// MARK: - 智能建议面板
+
+/// 建议面板：和示波器面板同一个样子（标题栏拖动移动、点箭头收起、点叉关闭）。
+/// 内容是 ScopeAdvisor 按最新一帧算出来的建议，最多 3 条，最严重的在最前面。
+/// 建议只是建议，最后由用户自己判断。
+struct AdvicePanelView: View {
+    let advice: [ScopeAdvice]
+    let hasData: Bool
+    let panelWidth: CGFloat
+    var onClose: () -> Void
+
+    @State private var offset = CGSize(width: 8, height: 256)
+    @State private var collapsed = false
+    /// 拖动起点（translation 是从手势起点累计的，不能每次 onChanged 都累加）
+    @State private var dragBase: CGSize?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 标题栏：拖动移动
+            HStack(spacing: 6) {
+                Image(systemName: "lightbulb.fill")
+                    .font(.system(size: 11))
+                    .foregroundColor(.yellow)
+                Text("智能建议")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                Spacer()
+                Button {
+                    collapsed.toggle()
+                } label: {
+                    Image(systemName: collapsed ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white.opacity(0.8))
+                }
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white.opacity(0.8))
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(Color.black.opacity(0.55))
+            .gesture(
+                DragGesture()
+                    .onChanged { value in
+                        if dragBase == nil { dragBase = offset }
+                        let base = dragBase ?? .zero
+                        offset = CGSize(
+                            width: base.width + value.translation.width,
+                            height: base.height + value.translation.height
+                        )
+                    }
+                    .onEnded { _ in dragBase = nil }
+            )
+
+            if !collapsed {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !hasData {
+                        Text("等画面进来…")
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.5))
+                    } else {
+                        ForEach(advice.indices, id: \.self) { i in
+                            HStack(alignment: .top, spacing: 6) {
+                                Circle()
+                                    .fill(levelColor(advice[i].level))
+                                    .frame(width: 8, height: 8)
+                                    .padding(.top, 5)
+                                Text(advice[i].text)
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.white)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Text("只是建议，最后你自己定")
+                            .font(.system(size: 10))
+                            .foregroundColor(.white.opacity(0.5))
+                    }
+                }
+                .padding(10)
+                .frame(width: panelWidth, alignment: .leading)
+                .background(Color.black.opacity(0.72))
+            }
+        }
+        .frame(width: panelWidth)
+        .background(Color.black.opacity(0.35))
+        .cornerRadius(10)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+        .offset(offset)
+    }
+
+    private func levelColor(_ level: AdviceLevel) -> Color {
+        switch level {
+        case .severe: return .red
+        case .notice: return .orange
+        case .good: return .green
         }
     }
 }
