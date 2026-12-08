@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- App Groups：主 App 和广播扩展共用这个共享容器，示波器图和状态都走这里同步 -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.example.livescopes</string>
+	</array>
+</dict>
+</plist>
