@@ -18,6 +18,8 @@ final class KuaishouResolver: NSObject, WKNavigationDelegate {
         let authorName: String
         let title: String
         let streamURL: String
+        /// 挑中的地址格式："HLS" 或 "MP4"（播放器顶部显示）
+        let format: String
         let isLiving: Bool
     }
 
@@ -95,19 +97,32 @@ final class KuaishouResolver: NSObject, WKNavigationDelegate {
         if item.isLiving == false { return .failure(.parser(code: "ROOM_OFFLINE")) }
 
         var hlsURLs: [String] = []
+        var mp4URLs: [String] = []
         var flvURLs: [String] = []
         for playURL in item.liveStream?.playUrls ?? [] {
             for rep in playURL.adaptationSet?.representation ?? [] {
                 let lower = rep.url.lowercased()
                 if lower.contains(".m3u8") { hlsURLs.append(rep.url) }
+                else if lower.contains(".mp4") { mp4URLs.append(rep.url) }
                 else if lower.contains(".flv") { flvURLs.append(rep.url) }
             }
         }
+        // 优先 HLS（.m3u8），没有再退 MP4，都没有、只有 FLV 才报播不了
         if let url = hlsURLs.first {
             return .success(KuaishouRoom(
                 authorName: item.author?.name ?? "快手直播间 \(authorId)",
                 title: item.liveStream?.caption ?? "",
                 streamURL: url,
+                format: "HLS",
+                isLiving: item.isLiving ?? true
+            ))
+        }
+        if let url = mp4URLs.first {
+            return .success(KuaishouRoom(
+                authorName: item.author?.name ?? "快手直播间 \(authorId)",
+                title: item.liveStream?.caption ?? "",
+                streamURL: url,
+                format: "MP4",
                 isLiving: item.isLiving ?? true
             ))
         }
