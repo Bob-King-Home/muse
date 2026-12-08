@@ -62,7 +62,6 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             List {
-                headerSection
                 inputSection
                 floatingSection
                 if let error = viewModel.errorMessage {
@@ -73,7 +72,6 @@ struct HomeView: View {
                     }
                 }
                 historySection
-                tipsSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("直播示波器")
@@ -87,28 +85,11 @@ struct HomeView: View {
         }
     }
 
-    // MARK: 顶部说明
-
-    private var headerSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("边看直播，边看示波器。")
-                    .font(.headline)
-                Text("波形图看曝光，矢量示波器看色彩偏不偏，直方图看亮暗分布——和达芬奇调色里那套是一个画法。")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-            }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
-            .listRowSeparator(.hidden)
-        }
-    }
-
     // MARK: 输入
 
     private var inputSection: some View {
         Section(header: Text("直播间链接或播放地址")) {
-            TextField("粘贴抖音 / 快手直播间链接，或 .m3u8 地址", text: $viewModel.input, axis: .vertical)
+            TextField("粘贴抖音 / 快手直播间链接，或 .m3u8 / .mp4 地址", text: $viewModel.input, axis: .vertical)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
                 .lineLimit(3)
@@ -130,7 +111,7 @@ struct HomeView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(viewModel.isResolving)
             }
-            Text("抖音链接自动解析原画流（优先 H.264）；快手链接尽力解析，解析不了就直接粘贴 .m3u8 地址。")
+            Text("抖音自动解析原画流；快手解析不了就直接粘 .m3u8 地址。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }
@@ -151,9 +132,6 @@ struct HomeView: View {
                         .foregroundColor(.secondary)
                 }
             }
-            Text("实验功能：用系统录屏抓画面，画中画小窗显示。延迟和稳定性待真机验证。")
-                .font(.footnote)
-                .foregroundColor(.secondary)
         }
     }
 
@@ -190,18 +168,5 @@ struct HomeView: View {
                 }
             }
         }
-    }
-
-    // MARK: 注意事项
-
-    private var tipsSection: some View {
-        Section(header: Text("先说清楚")) {
-            Label("iOS 不让一个 App 在别的 App 上画悬浮窗，所以是本 App 自己播流、自己算示波器。", systemImage: "info.circle")
-            Label("示波器读的是平台压缩后的画面，判断曝光色彩够用，但不是摄像机原始信号，别当调色监看的绝对标准。", systemImage: "info.circle")
-            Label("抖音的播放地址会过期，播着播着断了就返回重新解析一次。", systemImage: "info.circle")
-            Label("快手解析是实验功能，按公开的页面结构实现，还没拿真实直播间跑通过；失败时直接粘贴 .m3u8 地址最稳。", systemImage: "info.circle")
-        }
-        .font(.system(size: 13))
-        .foregroundColor(.secondary)
     }
 }
