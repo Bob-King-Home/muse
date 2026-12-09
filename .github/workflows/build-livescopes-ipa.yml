@@ -112,11 +112,21 @@ jobs:
         run: |
           # 模拟广播扩展的 HTTP 服务：App 在模拟器里走本机通道取帧，
           # 验证主 App 这一侧的取帧路径（扩展那一侧模拟器里没有真广播，验不了）。
+          # --noproxy：云端机的代理会把 127.0.0.1 也送去代理导致连不上，必须绕过。
+          ls -la live-scopes-app/github-build/loopback-test-server.py live-scopes-app/github-build/test-frame.jpg
           nohup python3 live-scopes-app/github-build/loopback-test-server.py > /tmp/loopback-test-server.log 2>&1 &
-          sleep 2
-          curl -s http://127.0.0.1:19876/health
-          echo ""
-          curl -s -D - http://127.0.0.1:19876/frame.jpg -o /dev/null
+          for i in 1 2 3 4 5; do
+            sleep 2
+            if curl -s --noproxy '*' http://127.0.0.1:19876/health; then
+              echo ""
+              curl -s --noproxy '*' -D - http://127.0.0.1:19876/frame.jpg -o /dev/null
+              exit 0
+            fi
+          done
+          echo "loopback test server did not come up; server log:"
+          cat /tmp/loopback-test-server.log || true
+          ps aux | grep -i loopback | grep -v grep || true
+          exit 1
 
       - name: Install and screenshot home + floating page
         run: |
