@@ -5,6 +5,11 @@ import SwiftUI
 /// 注意：离开本页也不拆画中画控制器（FloatingScopesManager 是单例），
 /// 小窗不会因为退回首页就消失；想停就点“收起小窗”或小窗上的 ×。
 ///
+/// 界面（v2.1）：按专业广播监视器的感觉排——近黑底、收敛的暗绿点缀，
+/// 预览面板是主角（没信号时也是淡淡的波形示意线，不是死黑空块），
+/// 状态缩成一小排圆点加短词，两个动作是一对一样大的主次按钮，
+/// 三段帮助文字收进“用法”。文案和行为一个字没动，只改样式和排布。
+///
 /// 抓屏按钮的重构（v1.9）：以前用透明的 RPSystemBroadcastPickerView 盖在绿条上，
 /// 但选择器里真正能点的只是一个固定大小的小圆按钮，放大、盖层都扩不大可点区域，
 /// 点绿条边上永远没反应。现在界面上是普通大按钮，点了去按选择器内部的按钮，
@@ -15,15 +20,18 @@ struct FloatingScopesView: View {
     @State private var pickerMessage: String?
 
     var body: some View {
-        List {
-            kindSection
-            broadcastSection
-            previewSection
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                previewBlock
+                statusBlock
+                actionsBlock
+                kindBlock
+                usageBlock
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
         .background(MonitorTheme.background)
-        .listRowSeparatorTint(MonitorTheme.hairline)
         .preferredColorScheme(.dark)
         .navigationTitle("悬浮示波器")
         .navigationBarTitleDisplayMode(.inline)
@@ -34,46 +42,144 @@ struct FloatingScopesView: View {
         }
     }
 
-    // MARK: 小窗里显示什么（进画中画之前选好）
+    // MARK: 预览（主角）：画中画退回来的落点 + 最新一帧
 
-    private var kindSection: some View {
-        Section(header: MonitorTheme.sectionHeader("小窗里显示什么")) {
-            Picker("示波器", selection: $manager.scopeKind) {
-                ForEach(FloatingScopeKind.allCases, id: \.self) { kind in
-                    Text(kind.label).tag(kind)
+    private var previewBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MonitorTheme.sectionHeader("小窗预览")
+            ZStack {
+                // 画中画的源视图：小窗关掉时会落回这个位置，必须一直在界面里
+                PiPSourceView(manager: manager)
+                if let image = manager.previewImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    // 没信号也不是死黑空块：淡淡的波形示意线，像真监视器没信号的样子
+                    NoSignalView(broadcasting: manager.isBroadcasting)
                 }
             }
-            .pickerStyle(.segmented)
-            Picker("波形", selection: $manager.waveformMode) {
-                ForEach(FloatingWaveformMode.allCases, id: \.self) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
+            .aspectRatio(4 / 3, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(MonitorTheme.border, lineWidth: 1)
+            )
         }
-        .listRowBackground(MonitorTheme.background)
     }
 
-    // MARK: 抓屏 + 状态 + 开小窗
+    // MARK: 状态（一小排圆点加短词，时间数字用等宽字体）
 
-    private var broadcastSection: some View {
-        Section(header: MonitorTheme.sectionHeader("抓屏")) {
-            // 大绿按钮是普通按钮，整条都能点；点了去按藏起来的系统选择器内部按钮。
-            Button {
-                if pickerTrigger.present() {
-                    pickerMessage = "已打开选择器，选“直播示波器”开始抓屏"
-                } else {
-                    pickerMessage = "没弹出来？去控制中心长按录屏，选“直播示波器”"
+    private var statusBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MonitorTheme.sectionHeader("状态")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    statusDot
+                    Text(manager.status.text)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(MonitorTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer()
+                    if let lastFrameAt = manager.lastFrameAt {
+                        Text("上次收到画面")
+                            .font(.system(size: 12))
+                            .foregroundColor(MonitorTheme.textSecondary)
+                        Text(lastFrameAt, style: .relative)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(MonitorTheme.textSecondary)
+                    }
                 }
-            } label: {
-                Text("点这里开始抓屏")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(.black)
-                    .frame(maxWidth: .infinity, minHeight: 56)
-                    .background(MonitorTheme.accent)
-                    .cornerRadius(12)
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(manager.channel == .pasteboard ? MonitorTheme.amber : MonitorTheme.accentSoft)
+                        .frame(width: 7, height: 7)
+                    Text("共享容器")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(MonitorTheme.textPrimary)
+                    Text(manager.channelText)
+                        .font(.system(size: 13))
+                        .foregroundColor(manager.channel == .pasteboard ? MonitorTheme.amber : MonitorTheme.textSecondary)
+                }
             }
-            .buttonStyle(.plain)
+            .padding(12)
+            .background(MonitorTheme.panel)
+            .cornerRadius(12)
+        }
+    }
+
+    /// 状态圆点：抓屏中/小窗已浮是绿，出错是红，其他是灰
+    private var statusDot: some View {
+        let color: Color
+        switch manager.status {
+        case .broadcasting, .pipActive:
+            color = MonitorTheme.accentSoft
+        case .error:
+            color = .red
+        default:
+            color = Color.white.opacity(0.35)
+        }
+        return Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+    }
+
+    // MARK: 动作（一对一样大的主次按钮）
+
+    private var actionsBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                // 主按钮：大绿按钮是普通按钮，整块都能点；点了去按藏起来的系统选择器内部按钮。
+                Button {
+                    if pickerTrigger.present() {
+                        pickerMessage = "已打开选择器，选“直播示波器”开始抓屏"
+                    } else {
+                        pickerMessage = "没弹出来？去控制中心长按录屏，选“直播示波器”"
+                    }
+                } label: {
+                    Text("点这里开始抓屏")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(MonitorTheme.accentDeep)
+                        .cornerRadius(12)
+                }
+                .buttonStyle(.plain)
+
+                // 次按钮：和主按钮一样大，描边；小窗已浮起来时变成“收起小窗”
+                if manager.status == .pipActive {
+                    Button {
+                        manager.stopFloating()
+                    } label: {
+                        Text("收起小窗")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.red)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(MonitorTheme.border, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        manager.startFloating()
+                    } label: {
+                        Text("开始悬浮小窗")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(MonitorTheme.textPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(MonitorTheme.border, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             // 藏起来的系统选择器：1×1，不占地方、不接点击，只提供内部按钮给上面按
             HiddenBroadcastPicker(trigger: pickerTrigger)
                 .frame(width: 1, height: 1)
@@ -84,84 +190,97 @@ struct FloatingScopesView: View {
                     .font(.footnote)
                     .foregroundColor(MonitorTheme.textSecondary)
             }
-
-            HStack {
-                Text("状态")
-                    .foregroundColor(MonitorTheme.textPrimary)
-                Spacer()
-                Text(manager.status.text)
-                    .foregroundColor(manager.status == .pipActive ? MonitorTheme.accent : MonitorTheme.textPrimary)
-            }
-            HStack {
-                Text("共享容器")
-                    .foregroundColor(MonitorTheme.textPrimary)
-                Spacer()
-                Text(manager.channelText)
-                    .foregroundColor(manager.channel == .pasteboard ? .orange : MonitorTheme.textSecondary)
-            }
-            if let lastFrameAt = manager.lastFrameAt {
-                HStack {
-                    Text("上次收到画面")
-                        .foregroundColor(MonitorTheme.textPrimary)
-                    Spacer()
-                    Text(lastFrameAt, style: .relative)
-                        .foregroundColor(MonitorTheme.textSecondary)
-                }
-            }
-
-            if manager.status == .pipActive {
-                Button("收起小窗", role: .destructive) {
-                    manager.stopFloating()
-                }
-            } else {
-                Button("开始悬浮小窗") {
-                    manager.startFloating()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(MonitorTheme.textPrimary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .background(MonitorTheme.panel)
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(MonitorTheme.border, lineWidth: 1))
-                // 没抓屏时也能点，点了只给一句短提示（状态栏会显示“先点上面大按钮开始抓屏”）
-            }
-            Text("也可以直接去控制中心长按录屏，选“直播示波器”。")
-                .font(.footnote)
-                .foregroundColor(MonitorTheme.textSecondary)
-            Text("装在容器里不显示：要 SideStore 直接装，装完重启一次手机，再去控制中心看。")
-                .font(.footnote)
-                .foregroundColor(MonitorTheme.textSecondary)
-            Text("停录屏：点顶部红条 → 停止。")
-                .font(.footnote)
-                .foregroundColor(MonitorTheme.textSecondary)
         }
-        .listRowBackground(MonitorTheme.background)
     }
 
-    // MARK: 预览（画中画退回来的落点 + 最新一帧）
+    // MARK: 小窗里显示什么（进画中画之前选好）
 
-    private var previewSection: some View {
-        Section(header: MonitorTheme.sectionHeader("小窗预览")) {
-            ZStack {
-                // 画中画的源视图：小窗关掉时会落回这个位置，必须一直在界面里
-                PiPSourceView(manager: manager)
-                if let image = manager.previewImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    Text(manager.isBroadcasting ? "抓屏中，等第一帧画面…" : "还没开始抓屏")
-                        .font(.subheadline)
-                        .foregroundColor(MonitorTheme.textSecondary)
+    private var kindBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MonitorTheme.sectionHeader("小窗里显示什么")
+            VStack(spacing: 10) {
+                Picker("示波器", selection: $manager.scopeKind) {
+                    ForEach(FloatingScopeKind.allCases, id: \.self) { kind in
+                        Text(kind.label).tag(kind)
+                    }
                 }
+                .pickerStyle(.segmented)
+                Picker("波形", selection: $manager.waveformMode) {
+                    ForEach(FloatingWaveformMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
             }
-            .frame(height: 200)
-            .frame(maxWidth: .infinity)
-            .background(Color.black)
-            .cornerRadius(8)
+            .padding(12)
+            .background(MonitorTheme.panel)
+            .cornerRadius(12)
         }
-        .listRowBackground(MonitorTheme.background)
+    }
+
+    // MARK: 用法（三段帮助文字，小字体收在一起）
+
+    private var usageBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MonitorTheme.sectionHeader("用法")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("也可以直接去控制中心长按录屏，选“直播示波器”。")
+                Text("装在容器里不显示：要 SideStore 直接装，装完重启一次手机，再去控制中心看。")
+                Text("停录屏：点顶部红条 → 停止。")
+            }
+            .font(.system(size: 12))
+            .foregroundColor(MonitorTheme.textSecondary)
+            .padding(12)
+            .background(MonitorTheme.panel)
+            .cornerRadius(12)
+        }
+    }
+}
+
+// MARK: - 没信号占位：淡淡的波形示意线
+
+/// 没信号时也别留死黑空块：两条淡网格线 + 一条淡波形示意线 + 原来的提示文字，
+/// 像真监视器没信号的样子。
+struct NoSignalView: View {
+    let broadcasting: Bool
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 0) {
+                Spacer()
+                Rectangle()
+                    .fill(Color.white.opacity(0.05))
+                    .frame(height: 1)
+                Spacer()
+                Rectangle()
+                    .fill(Color.white.opacity(0.05))
+                    .frame(height: 1)
+                Spacer()
+            }
+            NoSignalWaveform()
+                .stroke(Color.white.opacity(0.12), lineWidth: 1.5)
+            Text(broadcasting ? "抓屏中，等第一帧画面…" : "还没开始抓屏")
+                .font(.subheadline)
+                .foregroundColor(MonitorTheme.textSecondary)
+        }
+    }
+}
+
+/// 一条淡淡的正弦示意线。
+struct NoSignalWaveform: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let midY = rect.height * 0.5
+        let amplitude = rect.height * 0.18
+        for x in stride(from: CGFloat(0), through: rect.width, by: 2) {
+            let y = midY + sin(x / rect.width * .pi * 3) * amplitude
+            if x == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        return path
     }
 }
 
