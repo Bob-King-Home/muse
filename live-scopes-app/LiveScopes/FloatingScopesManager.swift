@@ -119,6 +119,12 @@ final class FloatingScopesManager: NSObject, ObservableObject {
             case .error(let message): return message
             }
         }
+
+        /// 是不是出错状态（带文案的 .error 有关联值，不能直接 == 比较）
+        var isError: Bool {
+            if case .error = self { return true }
+            return false
+        }
     }
 
     @Published private(set) var status: Status = .idle
@@ -441,7 +447,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
                         // 连上了、还没收到帧：状态行也别再说“先点上面大按钮”——
                         // 用户已经点了，录屏也在跑，等第一帧才是实话。
                         if !self.hasFirstFrame,
-                           self.status == .idle || self.status == .waitingBroadcast || self.status == .error {
+                           self.status == .idle || self.status == .waitingBroadcast || self.status.isError {
                             self.status = .waitingFirstFrame
                         }
                         self.loopbackFetchInFlight = false
