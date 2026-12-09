@@ -16,17 +16,20 @@ import SwiftUI
 /// 系统列表照样弹出来；按不到就直接给一句提示，不会悄悄没反应。
 struct FloatingScopesView: View {
     @ObservedObject private var manager = FloatingScopesManager.shared
+    @ObservedObject private var snapshotStore = SnapshotStore.shared
     @StateObject private var pickerTrigger = BroadcastPickerTrigger()
     @State private var pickerMessage: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                dashboardBlock
                 previewBlock
                 adviceBlock
                 statusBlock
                 actionsBlock
-                kindBlock
+                modeBlock
+                snapshotBlock
                 usageBlock
             }
             .padding(.horizontal, 16)
@@ -43,11 +46,17 @@ struct FloatingScopesView: View {
         }
     }
 
+    // MARK: 实时读数仪表盘（v2.4 主界面，置顶）：数值 + 状态词 + 一行短提示
+
+    private var dashboardBlock: some View {
+        ReadingsDashboardView(metrics: manager.latestMetrics)
+    }
+
     // MARK: 预览（主角）：画中画退回来的落点 + 最新一帧
 
     private var previewBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
-            MonitorTheme.sectionHeader("小窗预览")
+            MonitorTheme.sectionHeader("小窗画面")
             ZStack {
                 // 画中画的源视图：小窗关掉时会落回这个位置，必须一直在界面里
                 PiPSourceView(manager: manager)
@@ -269,28 +278,73 @@ struct FloatingScopesView: View {
         }
     }
 
-    // MARK: 小窗里显示什么（进画中画之前选好）
+    // MARK: 小窗里显示什么（v2.4：只剩三档，读数默认；矢量/直方图是佐证，想看再点）
 
-    private var kindBlock: some View {
+    private var modeBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             MonitorTheme.sectionHeader("小窗里显示什么")
-            VStack(spacing: 10) {
-                Picker("示波器", selection: $manager.scopeKind) {
-                    ForEach(FloatingScopeKind.allCases, id: \.self) { kind in
-                        Text(kind.label).tag(kind)
-                    }
+            Picker("显示", selection: $manager.scopeKind) {
+                ForEach(FloatingScopeKind.allCases, id: \.self) { kind in
+                    Text(kind.label).tag(kind)
                 }
-                .pickerStyle(.segmented)
-                Picker("波形", selection: $manager.waveformMode) {
-                    ForEach(FloatingWaveformMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
+            }
+            .pickerStyle(.segmented)
+            .padding(12)
+            .background(MonitorTheme.panel)
+            .cornerRadius(12)
+        }
+    }
+
+    // MARK: 存一张（调前调后对比）：存当前画面 + 当时那组读数，最多留两张
+
+    private var snapshotBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MonitorTheme.sectionHeader("调前调后对比")
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    if let image = manager.previewImage, let metrics = manager.latestMetrics {
+                        snapshotStore.save(image: image, metrics: metrics)
                     }
+                } label: {
+                    Text(snapshotButtonLabel)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(MonitorTheme.textPrimary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(MonitorTheme.border, lineWidth: 1)
+                        )
                 }
-                .pickerStyle(.segmented)
+                .buttonStyle(.plain)
+                .disabled(manager.previewImage == nil || manager.latestMetrics == nil)
+                if snapshotStore.snapshots.count == 2 {
+                    SnapshotCompareView(
+                        before: snapshotStore.snapshots[0],
+                        after: snapshotStore.snapshots[1],
+                        store: snapshotStore
+                    )
+                } else if let first = snapshotStore.snapshots.first {
+                    SnapshotSingleView(snapshot: first, store: snapshotStore)
+                }
+                if !snapshotStore.snapshots.isEmpty {
+                    Button("清除已存的画面") {
+                        snapshotStore.clear()
+                    }
+                    .font(.system(size: 13))
+                    .foregroundColor(.red)
+                }
             }
             .padding(12)
             .background(MonitorTheme.panel)
             .cornerRadius(12)
+        }
+    }
+
+    private var snapshotButtonLabel: String {
+        switch snapshotStore.snapshots.count {
+        case 0: return "存一张（调前）"
+        case 1: return "再存一张（调后）"
+        default: return "存一张（替换最早那张）"
         }
     }
 
