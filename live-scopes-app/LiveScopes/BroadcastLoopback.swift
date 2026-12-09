@@ -309,6 +309,8 @@ enum LoopbackFrameClient {
         config.timeoutIntervalForRequest = 1.0
         config.timeoutIntervalForResource = 1.0
         config.waitsForConnectivity = false
+        // 回环流量绝不走代理：云端验证机的代理会把 127.0.0.1 也送去代理导致连不上。
+        config.connectionProxyDictionary = [:]
         return URLSession(configuration: config)
     }()
 
