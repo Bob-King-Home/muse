@@ -32,6 +32,8 @@ enum BroadcastShared {
     static let broadcastStateDidChange = "com.example.livescopes.broadcastStateDidChange"
     /// 写了新的一帧示波器图
     static let frameDidUpdate = "com.example.livescopes.frameDidUpdate"
+    /// 抓屏正常结束了（用户点顶部红条 → 停止）
+    static let broadcastFinished = "com.example.livescopes.broadcastFinished"
 
     static func sharedContainerURL() -> URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
