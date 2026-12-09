@@ -35,6 +35,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
         if let url = BroadcastShared.sharedContainerURL()?.appendingPathComponent(BroadcastShared.frameFileName) {
             try? FileManager.default.removeItem(at: url)
         }
+        // 剪贴板那路也清掉
+        BroadcastPasteboard.clearFrame()
     }
 
     private func setBroadcasting(_ value: Bool) {
@@ -73,21 +75,35 @@ final class SampleHandler: RPBroadcastSampleHandler {
         // 智能建议：纯规则算一下，O(1) 的标量判断，扩展里负担忽略不计
         let topAdvice = ScopeAdvisor.analyze(data: scope).first
         let defaults = BroadcastShared.sharedDefaults()
-        let kind = FloatingScopeKind(rawValue: defaults.string(forKey: BroadcastShared.pipScopeKindKey) ?? "") ?? .combo
-        let waveMode = FloatingWaveformMode(rawValue: defaults.string(forKey: BroadcastShared.pipWaveformModeKey) ?? "") ?? .luma
-        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode, advice: topAdvice),
-              let png = UIImage(cgImage: cgImage).pngData(),
-              let dir = BroadcastShared.sharedContainerURL() else { return }
-        do {
-            try png.write(to: dir.appendingPathComponent(BroadcastShared.frameFileName), options: [.atomic])
-            sequence += 1
-            defaults.set(sequence, forKey: BroadcastShared.frameSequenceKey)
-            defaults.set(Date().timeIntervalSince1970, forKey: BroadcastShared.frameUpdatedAtKey)
-            defaults.synchronize()
-            BroadcastShared.postNotification(BroadcastShared.frameDidUpdate)
-        } catch {
-            // 写失败就跳过这帧，别崩
+        var kind = FloatingScopeKind(rawValue: defaults.string(forKey: BroadcastShared.pipScopeKindKey) ?? "") ?? .combo
+        var waveMode = FloatingWaveformMode(rawValue: defaults.string(forKey: BroadcastShared.pipWaveformModeKey) ?? "") ?? .luma
+        // 容器打不开（SideStore 重签去掉了 App Groups）时，共享 UserDefaults 也是各进程自己的，
+        // 用户在悬浮页选的示波器种类/波形模式传不过来，改走剪贴板读
+        if BroadcastShared.sharedContainerURL() == nil,
+           let selection = BroadcastPasteboard.readSelection() {
+            kind = selection.kind
+            waveMode = selection.mode
         }
+        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode, advice: topAdvice),
+              let png = UIImage(cgImage: cgImage).pngData() else { return }
+        // 序号：每算出一帧 +1，两条通道共用同一个序号
+        sequence += 1
+        let currentSequence = sequence
+        // 原路：共享容器能写就写
+        if let dir = BroadcastShared.sharedContainerURL() {
+            do {
+                try png.write(to: dir.appendingPathComponent(BroadcastShared.frameFileName), options: [.atomic])
+                defaults.set(currentSequence, forKey: BroadcastShared.frameSequenceKey)
+                defaults.set(Date().timeIntervalSince1970, forKey: BroadcastShared.frameUpdatedAtKey)
+                defaults.synchronize()
+                BroadcastShared.postNotification(BroadcastShared.frameDidUpdate)
+            } catch {
+                // 写失败就跳过这帧，别崩
+            }
+        }
+        // 兜底：剪贴板通道（不用任何权限，免费证书也能用；容器被重签去掉时靠它传画面）。
+        // 写失败也只跳过这帧，别崩扩展。
+        BroadcastPasteboard.writeFrame(cgImage: cgImage, sequence: currentSequence)
     }
 
     // MARK: - 采样（BGRA 和 420YpCbCr 双平面都处理，录屏给哪种格式都不怕）
