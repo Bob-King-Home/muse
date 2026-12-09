@@ -21,8 +21,9 @@ final class SampleBufferVideoCallView: UIView {
 }
 
 /// 悬浮示波器管理器：画中画小窗 + 读扩展算好的示波器图喂给小窗。
-/// 架构：广播扩展抓屏算示波器 → 写 App Group 共享容器 → 本类定时读最新图，
-/// 转成 CMSampleBuffer 喂给 AVSampleBufferDisplayLayer，画中画浮在任何 App 上面。
+/// 架构：广播扩展抓屏算示波器 → 写 App Group 共享容器（或本机回环 HTTP）
+/// → 本类定时读最新图，转成 CMSampleBuffer 喂给 AVSampleBufferDisplayLayer，
+/// 画中画浮在任何 App 上面。
 ///
 /// 关键坑（参考文章第 1 节）：切后台时千万别拆画中画控制器——
 /// 从 inline 自动切到画中画是在 App 开始退后台之后才完成的，
@@ -33,26 +34,63 @@ final class SampleBufferVideoCallView: UIView {
 final class FloatingScopesManager: NSObject, ObservableObject {
     static let shared = FloatingScopesManager()
 
-    /// 画面走哪条通道：共享容器优先，打不开就走剪贴板。
+    /// 画面走哪条通道：共享容器优先，打不开就走本机回环 HTTP。
     enum FrameChannel {
         case sharedContainer
-        case pasteboard
+        case loopback
     }
 
-    /// 调试图：启动参数 -TestPasteboardFrame 强制走剪贴板通道（模拟器验证用）。
-    static let testPasteboardFrame = ProcessInfo.processInfo.arguments.contains("-TestPasteboardFrame")
+    /// 本机通道的状态（状态卡区分用）：三种情况一眼能看出来——
+    /// 通道通、画面在走 / 扩展已连接、等第一帧 / 扩展没响应。
+    enum LoopbackState {
+        case notStarted  // 还没点抓屏
+        case connecting  // 扩展已连接，等第一帧
+        case flowing     // 通道通，画面在走
+        case noResponse  // 扩展没响应
+    }
 
-    /// 剪贴板通道下，超这么久没新帧就当抓屏停了
-    private static let pasteboardStaleAfter: TimeInterval = 3
+    /// 状态卡圆点的颜色（绿 = 正常在走，琥珀 = 已连接等帧，红 = 扩展没响应，灰 = 还没开始）
+    enum ChannelTone {
+        case green, amber, red, grey
+    }
 
-    /// 当前走哪条通道（悬浮页诊断行显示用）。容器打不开时自动走剪贴板。
+    /// 调试图：启动参数 -TestLoopback 强制走本机通道（模拟器验证用）。
+    static let testLoopback = ProcessInfo.processInfo.arguments.contains("-TestLoopback")
+
+    /// 本机通道下，超这么久没新帧就当抓屏停了
+    private static let loopbackStaleAfter: TimeInterval = 3
+
+    /// 当前走哪条通道（悬浮页诊断行显示用）。容器打不开时自动走本机通道。
     @Published private(set) var channel: FrameChannel
 
-    /// 诊断行文案：共享容器正常 / 走剪贴板通道
+    /// 本机通道当前的状态（只在 loopback 通道下有意义）
+    @Published private(set) var loopbackState: LoopbackState = .notStarted
+
+    /// 诊断行文案：共享容器正常 / 本机通道通、画面在走 / 扩展没响应
     var channelText: String {
         switch channel {
         case .sharedContainer: return "正常"
-        case .pasteboard: return "走剪贴板通道"
+        case .loopback:
+            switch loopbackState {
+            case .notStarted: return "本机通道"
+            case .connecting: return "扩展已连接，等第一帧…"
+            case .flowing: return "本机通道通，画面在走"
+            case .noResponse: return "扩展没响应"
+            }
+        }
+    }
+
+    /// 诊断行圆点和文案的颜色
+    var channelTone: ChannelTone {
+        switch channel {
+        case .sharedContainer: return .green
+        case .loopback:
+            switch loopbackState {
+            case .notStarted: return .grey
+            case .connecting: return .amber
+            case .flowing: return .green
+            case .noResponse: return .red
+            }
         }
     }
 
@@ -98,15 +136,20 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     private var pipPossibleObservation: NSKeyValueObservation?
     private var pumpTimer: Timer?
     private var lastSequence = -1
-    private var lastPasteboardSequence = -1
+    /// 本机通道：扩展 HTTP 服务所在的端口（探测到才有）
+    private var loopbackPort: Int?
+    /// 本机通道：正在取帧，别重叠发请求
+    private var loopbackFetchInFlight = false
+    /// 用户点过大抓屏按钮（扩展没响应时靠它判断：点了还没通才是真没响应）
+    private var captureRequested = false
     private var pixelBufferPool: CVPixelBufferPool?
     private var pendingAutoStart = false
 
     override init() {
-        // 通道在启动时定好：测试参数强制走剪贴板；否则容器能打开就走容器，打不开走剪贴板。
+        // 通道在启动时定好：测试参数强制走本机通道；否则容器能打开就走容器，打不开走本机通道。
         // 容器状态装机后不会变，运行中不用再判断。
-        if Self.testPasteboardFrame || BroadcastShared.sharedContainerURL() == nil {
-            channel = .pasteboard
+        if Self.testLoopback || BroadcastShared.sharedContainerURL() == nil {
+            channel = .loopback
         } else {
             channel = .sharedContainer
         }
@@ -129,6 +172,11 @@ final class FloatingScopesManager: NSObject, ObservableObject {
             .store(in: &cancellables)
         statusObserver.onFrameUpdate = { [weak self] in
             self?.pumpTick()
+        }
+        // 扩展正常结束抓屏时会发这个通知（Darwin 通知，不走共享容器，所以容器打不开时也能收到）：
+        // 收到就把“点了抓屏”清掉，免得用户主动停了还显示“扩展没响应”。
+        statusObserver.onBroadcastFinished = { [weak self] in
+            self?.handleBroadcastFinished()
         }
     }
 
@@ -179,7 +227,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         self.callVC = callVC
         self.contentView = contentView
         self.pipController = controller
-        // 共享容器打不开时走剪贴板通道兜底，不再直接报错
+        // 共享容器打不开时走本机通道兜底，不再直接报错
         // （以前这里报“共享容器打不开，悬浮可能没画面”；现在有兜底路，不用报）
         // 等画中画就绪再开（参考文章第 2 节：没就绪就调 start 会静默失败）
         pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
@@ -194,8 +242,35 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         defaults.set(scopeKind.rawValue, forKey: BroadcastShared.pipScopeKindKey)
         defaults.set(waveformMode.rawValue, forKey: BroadcastShared.pipWaveformModeKey)
         defaults.synchronize()
-        // 容器打不开时，扩展靠剪贴板读用户的选择（共享 UserDefaults 各进程不通）
-        BroadcastPasteboard.writeSelection(kind: scopeKind, mode: waveformMode)
+        // 容器打不开时，扩展靠本机通道读用户的选择（共享 UserDefaults 各进程不通）
+        pushSelectionToExtension()
+    }
+
+    /// 把当前选的示波器种类/波形模式推给扩展（本机通道下才需要；端口还没探测到就先不推，
+    /// 探测到端口时会立刻补推一次）。
+    private func pushSelectionToExtension() {
+        guard channel == .loopback, let port = loopbackPort else { return }
+        LoopbackFrameClient.pushSelection(port: port, kind: scopeKind, mode: waveformMode)
+    }
+
+    /// 用户点了大抓屏按钮：记下来，本机通道下靠它判断“扩展没响应”
+    /// （点了、等了一会儿还连不上，才是真没响应；没点之前不报红）。
+    func noteCaptureRequested() {
+        captureRequested = true
+    }
+
+    /// 扩展正常结束抓屏（用户点顶部红条 → 停止）：清掉“点了抓屏”，
+    /// 状态卡回到“本机通道”，别把主动停了误报成“扩展没响应”。
+    private func handleBroadcastFinished() {
+        isBroadcasting = false
+        captureRequested = false
+        pendingAutoStart = false
+        if channel == .loopback {
+            loopbackState = .notStarted
+        }
+        if status == .broadcasting || status == .waitingBroadcast {
+            status = .idle
+        }
     }
 
     // MARK: - 流程
@@ -205,9 +280,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     /// 明确点过“收起小窗”后不自动开（stopFloating 会把 pendingAutoStart 关掉）。
     func armAutoStart() {
         pendingAutoStart = true
-        // 剪贴板通道不靠共享 UserDefaults 判断是否在抓屏，靠剪贴板里有没有新帧：
+        // 本机通道不靠共享 UserDefaults 判断是否在抓屏，靠回环里有没有新帧：
         // 进页就开泵，让泵自己判断（容器那路还是等扩展的状态通知再开泵）
-        if channel == .pasteboard {
+        if channel == .loopback {
             startPump()
         }
     }
@@ -239,8 +314,8 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     }
 
     private func handleBroadcastChange(_ broadcasting: Bool) {
-        // 剪贴板通道：共享 UserDefaults 是各进程自己的，读到的状态永远是假的；
-        // 抓屏状态改由剪贴板新帧推导（见 pumpPasteboardTick），这里不处理。
+        // 本机通道：共享 UserDefaults 是各进程自己的，读到的状态永远是假的；
+        // 抓屏状态改由回环新帧推导（见 pumpLoopbackTick），这里不处理。
         guard channel == .sharedContainer else { return }
         isBroadcasting = broadcasting
         if broadcasting {
@@ -282,8 +357,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     private func startPump() {
         stopPump()
         lastSequence = -1
-        lastPasteboardSequence = -1
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        // 本机通道约 0.2 秒取一次；容器那路沿用 0.1 秒
+        let interval: TimeInterval = channel == .loopback ? 0.2 : 0.1
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.pumpTick()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -299,8 +375,8 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         switch channel {
         case .sharedContainer:
             pumpContainerTick()
-        case .pasteboard:
-            pumpPasteboardTick()
+        case .loopback:
+            pumpLoopbackTick()
         }
     }
 
@@ -313,36 +389,92 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         guard let url = BroadcastShared.sharedContainerURL()?.appendingPathComponent(BroadcastShared.frameFileName),
               let data = try? Data(contentsOf: url),
               let uiImage = UIImage(data: data) else { return }
-        applyFrame(uiImage, sequence: sequence, fromPasteboard: false)
+        applyFrame(uiImage, sequence: sequence)
     }
 
-    /// 剪贴板那路：不靠共享 UserDefaults（各进程不通），直接读剪贴板里的 JPEG + 序号。
-    /// 扩展停了之后剪贴板里还会留着最后一帧，所以不能只看“有没有帧”，
-    /// 要看“新帧来没来”：超 3 秒没新帧就当抓屏停了。
-    /// （调试图 -TestPasteboardFrame 下只有一张静态测试帧，不判过期。）
-    private func pumpPasteboardTick() {
-        if !Self.testPasteboardFrame,
+    /// 本机通道那路：不靠共享 UserDefaults（各进程不通），直接取回环里的 JPEG + 序号。
+    /// 取帧是异步的（URLSession），别重叠发请求；超 3 秒没新帧就当抓屏停了。
+    /// （调试 -TestLoopback 下模拟器里的测试服务每取一次序号 +1，不会判过期。）
+    private func pumpLoopbackTick() {
+        if !Self.testLoopback,
            isBroadcasting,
            let last = lastFrameAt,
-           Date().timeIntervalSince(last) > Self.pasteboardStaleAfter {
+           Date().timeIntervalSince(last) > Self.loopbackStaleAfter {
             isBroadcasting = false
             if status == .broadcasting || status == .waitingBroadcast {
                 status = .idle
             }
+            // 画面停了但服务还活着（比如录屏被暂停）：回到“已连接，等第一帧”
+            if loopbackState == .flowing {
+                loopbackState = .connecting
+            }
         }
-        guard let frame = BroadcastPasteboard.readFrame(),
-              frame.sequence != lastPasteboardSequence else { return }
-        applyFrame(frame.image, sequence: frame.sequence, fromPasteboard: true)
+        guard !loopbackFetchInFlight else { return }
+        loopbackFetchInFlight = true
+        Task { [weak self] in
+            guard let self = self else { return }
+            // 端口还没定：先探 /health，哪个通走哪个
+            if self.loopbackPort == nil {
+                if let port = await LoopbackFrameClient.probe() {
+                    await MainActor.run {
+                        self.loopbackPort = port
+                        if self.loopbackState == .notStarted || self.loopbackState == .noResponse {
+                            self.loopbackState = .connecting
+                        }
+                        self.loopbackFetchInFlight = false
+                        // 刚连上就把用户选的示波器种类推过去
+                        self.pushSelectionToExtension()
+                    }
+                } else {
+                    await MainActor.run {
+                        self.loopbackFetchInFlight = false
+                        // 点了抓屏还连不上，才是真没响应
+                        if self.captureRequested {
+                            self.loopbackState = .noResponse
+                        }
+                    }
+                }
+                return
+            }
+            let port = self.loopbackPort!
+            let result = await LoopbackFrameClient.fetchFrame(port: port)
+            await MainActor.run {
+                self.loopbackFetchInFlight = false
+                switch result {
+                case .frame(let data, let sequence):
+                    guard sequence != self.lastSequence,
+                          let image = UIImage(data: data) else {
+                        // 序号没变 = 服务活着但还没新帧
+                        if self.loopbackState == .notStarted || self.loopbackState == .noResponse {
+                            self.loopbackState = .connecting
+                        }
+                        return
+                    }
+                    self.applyFrame(image, sequence: sequence)
+                    self.loopbackState = .flowing
+                case .noFrame:
+                    // 服务活着，但扩展还没出第一帧
+                    if self.loopbackState == .notStarted || self.loopbackState == .noResponse {
+                        self.loopbackState = .connecting
+                    }
+                case .failed:
+                    // 连不上：端口作废，下轮重新探测
+                    self.loopbackPort = nil
+                    if self.captureRequested {
+                        self.loopbackState = .noResponse
+                    }
+                }
+            }
+        }
     }
 
     /// 两路共用：新帧进来 → 更新预览和“上次收到画面”，喂给画中画小窗。
-    /// 剪贴板那路还会顺带把“是不是在抓屏”置为真（状态不靠 UserDefaults）。
-    private func applyFrame(_ uiImage: UIImage, sequence: Int, fromPasteboard: Bool) {
+    /// 本机通道那路还会顺带把“是不是在抓屏”置为真（状态不靠 UserDefaults）。
+    private func applyFrame(_ uiImage: UIImage, sequence: Int) {
         lastSequence = sequence
-        lastPasteboardSequence = sequence
         lastFrameAt = Date()
         previewImage = uiImage
-        if fromPasteboard, !isBroadcasting {
+        if channel == .loopback, !isBroadcasting {
             isBroadcasting = true
             if status == .idle || status == .waitingBroadcast {
                 status = .broadcasting
