@@ -17,6 +17,12 @@ enum MonitorTheme {
     static let textSecondary = Color.white.opacity(0.45)
     /// 唯一的点缀色：克制的绿，和新 logo 的绿波形同系
     static let accent = Color(red: 0.16, green: 0.60, blue: 0.36)
+    /// 主按钮填充：比 accent 再深两档的监视器绿，大面积铺也不刺眼
+    static let accentDeep = Color(red: 0.09, green: 0.36, blue: 0.21)
+    /// 小圆点/微光点缀：偏暗的绿，和 logo 的绿波形同系
+    static let accentSoft = Color(red: 0.30, green: 0.72, blue: 0.46)
+    /// 兜底通道提示：暗琥珀
+    static let amber = Color(red: 0.85, green: 0.62, blue: 0.25)
 
     /// 小字号分组标题
     static func sectionHeader(_ title: String) -> some View {
