@@ -59,7 +59,7 @@ enum BroadcastPasteboard {
         var item = board.items.first ?? [:]
         item[frameImageUTI] = jpeg
         item[frameSequenceUTI] = seqData
-        board.setItems([item], options: [])
+        board.setItems([item], options: [:])
     }
 
     /// 主 App 读最新一帧；没有、坏了、序号读不出来都返回 nil。
@@ -88,7 +88,7 @@ enum BroadcastPasteboard {
         var item = board.items.first ?? [:]
         item[selectionKindUTI] = kindData
         item[selectionModeUTI] = modeData
-        board.setItems([item], options: [])
+        board.setItems([item], options: [:])
     }
 
     /// 扩展每帧读一次；没有或坏了返回 nil（就用默认的组合+亮度波形）。
@@ -156,6 +156,6 @@ enum BroadcastPasteboard {
         var item = board.items.first ?? [:]
         item[frameImageUTI] = jpeg
         item[frameSequenceUTI] = seqData
-        board.setItems([item], options: [])
+        board.setItems([item], options: [:])
     }
 }
