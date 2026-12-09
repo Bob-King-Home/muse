@@ -77,6 +77,10 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     /// 建议级别键：severe / notice / good（界面按它给建议句配圆点颜色）
     @Published private(set) var adviceLevel = ""
 
+    /// 最新一帧的实时读数（本机通道下从 /metrics 拿，和取帧一起约 0.2 秒刷新一次）。
+    /// 还没拿到时是 nil，仪表盘显示“等画面…”；共享容器那路没有 /metrics，拿不到。
+    @Published private(set) var latestMetrics: FrameMetrics?
+
     /// 诊断行文案：共享容器正常 / 本机通道通、画面在走 / 扩展没响应
     /// （按 /health 的结果说：连不上 = 扩展没响应；连得上、出帧数是 0 = 扩展在跑但还没出画面）
     var channelText: String {
@@ -139,10 +143,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     @Published private(set) var hasFirstFrame = false
     @Published private(set) var lastFrameAt: Date?
     @Published private(set) var previewImage: UIImage?
-    @Published var scopeKind: FloatingScopeKind = .combo {
-        didSet { saveSelection() }
-    }
-    @Published var waveformMode: FloatingWaveformMode = .luma {
+    @Published var scopeKind: FloatingScopeKind = .readings {
         didSet { saveSelection() }
     }
 
@@ -178,15 +179,11 @@ final class FloatingScopesManager: NSObject, ObservableObject {
             channel = .sharedContainer
         }
         super.init()
-        // 读回上次选好的示波器种类
+        // 读回上次选好的显示档位（旧的组合/波形值读不出来就回默认“读数”）
         let defaults = BroadcastShared.sharedDefaults()
         if let raw = defaults.string(forKey: BroadcastShared.pipScopeKindKey),
            let kind = FloatingScopeKind(rawValue: raw) {
             scopeKind = kind
-        }
-        if let raw = defaults.string(forKey: BroadcastShared.pipWaveformModeKey),
-           let mode = FloatingWaveformMode(rawValue: raw) {
-            waveformMode = mode
         }
         statusObserver.$isBroadcasting
             .receive(on: DispatchQueue.main)
@@ -264,17 +261,16 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     private func saveSelection() {
         let defaults = BroadcastShared.sharedDefaults()
         defaults.set(scopeKind.rawValue, forKey: BroadcastShared.pipScopeKindKey)
-        defaults.set(waveformMode.rawValue, forKey: BroadcastShared.pipWaveformModeKey)
         defaults.synchronize()
         // 容器打不开时，扩展靠本机通道读用户的选择（共享 UserDefaults 各进程不通）
         pushSelectionToExtension()
     }
 
-    /// 把当前选的示波器种类/波形模式推给扩展（本机通道下才需要；端口还没探测到就先不推，
+    /// 把当前选的显示档位推给扩展（本机通道下才需要；端口还没探测到就先不推，
     /// 探测到端口时会立刻补推一次）。
     private func pushSelectionToExtension() {
         guard channel == .loopback, let port = loopbackPort else { return }
-        LoopbackFrameClient.pushSelection(port: port, kind: scopeKind, mode: waveformMode)
+        LoopbackFrameClient.pushSelection(port: port, kind: scopeKind)
     }
 
     /// 用户点了大抓屏按钮：记下来，本机通道下靠它判断“扩展没响应”
@@ -291,6 +287,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         pendingAutoStart = false
         adviceText = nil
         adviceLevel = ""
+        latestMetrics = nil
         if channel == .loopback {
             loopbackState = .notStarted
             loopbackLastError = ""
@@ -484,9 +481,13 @@ final class FloatingScopesManager: NSObject, ObservableObject {
             }
             let port = self.loopbackPort!
             self.healthTick += 1
-            // 每 5 滴（约 1 秒）顺带取一次 /health，刷新建议句和失败原因
+            // 每 5 滴（约 1 秒）顺带取一次 /health，刷新建议句和失败原因；
+            // 读数每滴都取，和取帧并行，不互相等。
             let refreshHealth = self.healthTick % 5 == 0
-            let result = await LoopbackFrameClient.fetchFrame(port: port)
+            async let frameResult = LoopbackFrameClient.fetchFrame(port: port)
+            async let metricsResult = LoopbackFrameClient.fetchMetrics(port: port)
+            let result = await frameResult
+            let metrics = await metricsResult
             let health = refreshHealth ? await LoopbackFrameClient.fetchHealth(port: port) : nil
             await MainActor.run {
                 self.loopbackFetchInFlight = false
@@ -494,6 +495,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
                     self.adviceText = health.advice.isEmpty ? nil : health.advice
                     self.adviceLevel = health.adviceLevel
                     self.loopbackLastError = health.lastError
+                }
+                if let metrics {
+                    self.latestMetrics = metrics
                 }
                 switch result {
                 case .frame(let data, let sequence):
