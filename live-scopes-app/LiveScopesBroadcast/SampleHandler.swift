@@ -18,6 +18,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var sequence = 0
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        // 本机通道：扩展在 127.0.0.1 起 HTTP 服务，主 App 用 HTTP 取帧
+        _ = LoopbackFrameServer.shared.start()
         setBroadcasting(true)
     }
 
@@ -30,13 +32,16 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func broadcastFinished() {
+        // 本机通道的服务跟着扩展一起停；主 App 下次取帧连不上就知道扩展没了
+        LoopbackFrameServer.shared.stop()
         setBroadcasting(false)
+        // 告诉主 App“用户主动停了”，别把主动停误报成“扩展没响应”
+        // （Darwin 通知不走共享容器，容器打不开时也能收到）
+        BroadcastShared.postNotification(BroadcastShared.broadcastFinished)
         // 删掉最后一帧，免得主 App 拿旧图当新画面
         if let url = BroadcastShared.sharedContainerURL()?.appendingPathComponent(BroadcastShared.frameFileName) {
             try? FileManager.default.removeItem(at: url)
         }
-        // 剪贴板那路也清掉
-        BroadcastPasteboard.clearFrame()
     }
 
     private func setBroadcasting(_ value: Bool) {
@@ -78,9 +83,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
         var kind = FloatingScopeKind(rawValue: defaults.string(forKey: BroadcastShared.pipScopeKindKey) ?? "") ?? .combo
         var waveMode = FloatingWaveformMode(rawValue: defaults.string(forKey: BroadcastShared.pipWaveformModeKey) ?? "") ?? .luma
         // 容器打不开（SideStore 重签去掉了 App Groups）时，共享 UserDefaults 也是各进程自己的，
-        // 用户在悬浮页选的示波器种类/波形模式传不过来，改走剪贴板读
-        if BroadcastShared.sharedContainerURL() == nil,
-           let selection = BroadcastPasteboard.readSelection() {
+        // 用户在悬浮页选的示波器种类/波形模式传不过来，改走本机通道读
+        // （主 App 每次改选择都会推到扩展的 /selection 上）
+        if BroadcastShared.sharedContainerURL() == nil {
+            let selection = LoopbackFrameServer.shared.currentSelection()
             kind = selection.kind
             waveMode = selection.mode
         }
@@ -101,9 +107,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 // 写失败就跳过这帧，别崩
             }
         }
-        // 兜底：剪贴板通道（不用任何权限，免费证书也能用；容器被重签去掉时靠它传画面）。
-        // 写失败也只跳过这帧，别崩扩展。
-        BroadcastPasteboard.writeFrame(cgImage: cgImage, sequence: currentSequence)
+        // 本机通道：画面压成 JPEG 存在扩展的 HTTP 服务里，等主 App 来取。
+        // （不用任何权限，免费证书也能用；容器被重签去掉时靠它传画面。）
+        // 编码失败也只跳过这帧，别崩扩展。
+        if let jpeg = BroadcastLoopback.jpegData(from: cgImage) {
+            LoopbackFrameServer.shared.updateFrame(jpeg: jpeg, sequence: currentSequence)
+        }
     }
 
     // MARK: - 采样（BGRA 和 420YpCbCr 双平面都处理，录屏给哪种格式都不怕）
