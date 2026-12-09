@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """模拟器验证用的本机回环测试服务：模拟广播扩展的 HTTP 服务。
 127.0.0.1:19876，接口和真扩展一模一样：
-- GET /frame.jpg：测试示波器图（test-frame.jpg），每取一次序号 +1，模拟在出帧
-- GET /health：{"alive": true, "frames": N, "lastFrameAt": 时间戳}
+- GET /frame.jpg：测试示波器图（test-frame.jpg，720×540 新样式），每取一次序号 +1，模拟在出帧
+- GET /health：{"alive": true, "frames": N, "lastFrameAt": 时间戳,
+  "advice": 建议句, "adviceLevel": "severe"}（建议句走 /health，不 baked 进图里）
 - GET /selection：回当前选择（测试服务固定返回组合+亮度波形）
 只跑在云端验证的 runner 上，不进 App。
 """
@@ -46,7 +47,10 @@ class Handler(BaseHTTPRequestHandler):
                                "samples": counter[0] * 6,
                                "videoSamples": counter[0] * 6,
                                "lastFrameAt": int(time.time()),
-                               "lastError": ""}).encode()
+                               "lastError": "",
+                               "advice": "暗的地方糊成一片黑了（死黑 22.2%），建议提一点亮度",
+                               "adviceLevel": "severe"},
+                              ensure_ascii=False).encode()
             self._send(200, "application/json", body)
         elif path == "/selection":
             self._send(200, "application/json",
