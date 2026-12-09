@@ -8,10 +8,13 @@ final class BroadcastStatusObserver: ObservableObject {
 
     /// 收到新的一帧示波器图时调（主 App 用来立刻去读，不用等定时器）。
     var onFrameUpdate: (() -> Void)?
+    /// 抓屏正常结束时调（Darwin 通知，不走共享容器，容器打不开时也能收到）。
+    var onBroadcastFinished: (() -> Void)?
 
     init() {
         addObserver(for: BroadcastShared.broadcastStateDidChange)
         addObserver(for: BroadcastShared.frameDidUpdate)
+        addObserver(for: BroadcastShared.broadcastFinished)
         refresh()
     }
 
@@ -44,6 +47,9 @@ final class BroadcastStatusObserver: ObservableObject {
     private func handleNotification(_ name: String) {
         if name == BroadcastShared.frameDidUpdate {
             onFrameUpdate?()
+        }
+        if name == BroadcastShared.broadcastFinished {
+            onBroadcastFinished?()
         }
         refresh()
     }
