@@ -1,0 +1,346 @@
+import Foundation
+import UIKit
+
+/// 本机回环 HTTP 通道：广播扩展和主 App 之间传示波器画面的路。
+/// 背景：App Groups 共享容器在 SideStore 重签后被去掉（v2.0 已证实），
+/// 剪贴板通道在用户真机上也不好用（v2.1 用户反馈，需求就是捕捉手机屏幕画面）。
+/// 所以改成本机回环：扩展在 127.0.0.1 起一个极简 HTTP 服务，
+/// 主 App 用 HTTP 取帧。回环地址不走外网、不触发本地网络权限弹窗，
+/// 不需要任何 entitlement，免费证书也能用。
+///
+/// 三个接口：
+/// - GET /frame.jpg：最新一帧示波器 JPEG（360×270，质量 0.6），
+///   响应头 X-Frame-Sequence 是帧序号；还没出帧时回 204。
+/// - GET /health：{"alive":true,"frames":已出帧数,"lastFrameAt":上次出帧时间戳}，
+///   主 App 靠它判断扩展本身活没活。
+/// - GET /selection?kind=combo&mode=luma：主 App 告诉扩展用户选了哪种示波器
+///   （容器打不开时共享 UserDefaults 各进程不通，选择只能走这条路）。
+///
+/// 扩展和主 App 是两个进程，互相调不到方法：扩展用 LoopbackFrameServer，
+/// 主 App 用 LoopbackFrameClient。两个类都在这个文件里，两个 target 共用。
+enum BroadcastLoopback {
+    /// 依次试这几个端口：首选 19876，被占了就往后顺延
+    static let ports = [19876, 19877, 19878, 19879]
+    /// 画面宽度：沿用小窗内容宽度 360（原图 480×360，4:3 不变）
+    static let frameWidth: CGFloat = 360
+    static let frameHeight: CGFloat = 270
+    /// JPEG 质量：0.6，360×270 一张约 20–40KB，5fps 也没压力
+    static let jpegQuality: CGFloat = 0.6
+
+    /// 示波器 CGImage 缩到 360×270、压成 JPEG（扩展每帧调一次）。
+    static func jpegData(from cgImage: CGImage) -> Data? {
+        let size = CGSize(width: frameWidth, height: frameHeight)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIImage(cgImage: cgImage).draw(in: CGRect(origin: .zero, size: size))
+        }
+        return image.jpegData(compressionQuality: jpegQuality)
+    }
+}
+
+/// 扩展里的极简 HTTP 服务（BSD socket，不用任何三方库，不用 entitlement）。
+/// 内存很省：一次只处理一个连接，读最多 2KB 请求头，回包就关。
+/// 任何一步失败都只跳过，不抛异常、不崩扩展。
+final class LoopbackFrameServer {
+    static let shared = LoopbackFrameServer()
+
+    private let lock = NSLock()
+    private var latestJPEG: Data?
+    private var latestSequence = 0
+    private var frameCount = 0
+    private var lastFrameAt: TimeInterval = 0
+    private var selectionKind = FloatingScopeKind.combo
+    private var selectionMode = FloatingWaveformMode.luma
+
+    private var listenFD: Int32 = -1
+    private var running = false
+    private(set) var port = 0
+    private let queue = DispatchQueue(label: "livescopes.loopback", qos: .utility)
+
+    /// 起服务：依次试 19876→19879，绑上就返回端口，都被占返回 nil。
+    /// 广播开始时调一次；重复调直接返回已绑的端口。
+    func start() -> Int? {
+        lock.lock()
+        if running, port != 0 {
+            let bound = port
+            lock.unlock()
+            return bound
+        }
+        lock.unlock()
+        // 写半开连接直接断，别让 SIGPIPE 把扩展进程杀掉
+        signal(SIGPIPE, SIG_IGN)
+        for candidate in BroadcastLoopback.ports {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { continue }
+            var reuse: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = in_port_t(htons(UInt16(candidate)))
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let bound = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard bound == 0, listen(fd, 4) == 0 else {
+                close(fd)
+                continue
+            }
+            // 非阻塞 accept：停服务时不用等，轮询到 running=false 就退出
+            let flags = fcntl(fd, F_GETFL, 0)
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            lock.lock()
+            listenFD = fd
+            running = true
+            port = candidate
+            lock.unlock()
+            queue.async { [weak self] in self?.acceptLoop() }
+            return candidate
+        }
+        return nil
+    }
+
+    /// 停服务（广播结束时调；进程被系统回收时也不用调，死了就没了）。
+    func stop() {
+        lock.lock()
+        running = false
+        let fd = listenFD
+        listenFD = -1
+        port = 0
+        lock.unlock()
+        if fd >= 0 { close(fd) }
+    }
+
+    /// 扩展每算出一帧调一次：存下 JPEG，等主 App 来取。
+    func updateFrame(jpeg: Data, sequence: Int) {
+        lock.lock()
+        latestJPEG = jpeg
+        latestSequence = sequence
+        frameCount += 1
+        lastFrameAt = Date().timeIntervalSince1970
+        lock.unlock()
+    }
+
+    /// 当前用户选的示波器种类/波形模式（主 App 通过 /selection 推过来）。
+    func currentSelection() -> (kind: FloatingScopeKind, mode: FloatingWaveformMode) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (selectionKind, selectionMode)
+    }
+
+    // MARK: - accept 循环
+
+    private func acceptLoop() {
+        while true {
+            lock.lock()
+            let alive = running
+            let fd = listenFD
+            lock.unlock()
+            guard alive, fd >= 0 else { return }
+            let client = accept(fd, nil, nil)
+            if client >= 0 {
+                handleConnection(client)
+            } else {
+                // 没连接就歇 50ms 再看，别空转烧电
+                usleep(50_000)
+            }
+        }
+    }
+
+    private func handleConnection(_ fd: Int32) {
+        defer { close(fd) }
+        // 读超时 2 秒：半开连接别卡住循环
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var noPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noPipe, socklen_t(MemoryLayout<Int32>.size))
+        var buffer = [UInt8](repeating: 0, count: 2048)
+        let count = recv(fd, &buffer, buffer.count, 0)
+        guard count > 0,
+              let request = String(bytes: buffer[0..<count], encoding: .utf8),
+              let firstLine = request.components(separatedBy: "\r\n").first else { return }
+        let parts = firstLine.components(separatedBy: " ")
+        guard parts.count >= 2, parts[0] == "GET" else {
+            sendAll(fd, data: httpResponse(status: "405 Method Not Allowed", contentType: "text/plain", body: Data()))
+            return
+        }
+        let target = parts[1]
+        let path = target.components(separatedBy: "?").first ?? target
+        let query = target.contains("?") ? String(target.split(separator: "?", maxSplits: 1).last ?? "") : ""
+        switch path {
+        case "/frame.jpg":
+            sendFrame(fd)
+        case "/health":
+            sendHealth(fd)
+        case "/selection":
+            sendSelection(fd, query: query)
+        default:
+            sendAll(fd, data: httpResponse(status: "404 Not Found", contentType: "text/plain", body: Data()))
+        }
+    }
+
+    // MARK: - 三个接口
+
+    private func sendFrame(_ fd: Int32) {
+        lock.lock()
+        let jpeg = latestJPEG
+        let sequence = latestSequence
+        lock.unlock()
+        guard let jpeg else {
+            // 扩展活着但还没出第一帧：204，主 App 继续等
+            sendAll(fd, data: Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            return
+        }
+        var header = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n"
+        header += "X-Frame-Sequence: \(sequence)\r\n"
+        header += "Content-Length: \(jpeg.count)\r\nConnection: close\r\n\r\n"
+        var response = Data(header.utf8)
+        response.append(jpeg)
+        sendAll(fd, data: response)
+    }
+
+    private func sendHealth(_ fd: Int32) {
+        lock.lock()
+        let frames = frameCount
+        let last = lastFrameAt
+        lock.unlock()
+        let json = "{\"alive\":true,\"frames\":\(frames),\"lastFrameAt\":\(Int(last))}"
+        sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: Data(json.utf8)))
+    }
+
+    private func sendSelection(_ fd: Int32, query: String) {
+        if !query.isEmpty,
+           let components = URLComponents(string: "/selection?" + query),
+           let items = components.queryItems {
+            var kind = selectionKind
+            var mode = selectionMode
+            for item in items {
+                if item.name == "kind", let raw = item.value, let value = FloatingScopeKind(rawValue: raw) {
+                    kind = value
+                }
+                if item.name == "mode", let raw = item.value, let value = FloatingWaveformMode(rawValue: raw) {
+                    mode = value
+                }
+            }
+            lock.lock()
+            selectionKind = kind
+            selectionMode = mode
+            lock.unlock()
+        }
+        lock.lock()
+        let kind = selectionKind
+        let mode = selectionMode
+        lock.unlock()
+        let json = "{\"kind\":\"\(kind.rawValue)\",\"mode\":\"\(mode.rawValue)\"}"
+        sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: Data(json.utf8)))
+    }
+
+    // MARK: - 小工具
+
+    private func httpResponse(status: String, contentType: String, body: Data) -> Data {
+        var header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\n"
+        header += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var response = Data(header.utf8)
+        response.append(body)
+        return response
+    }
+
+    private func sendAll(_ fd: Int32, data: Data) {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var sent = 0
+            while sent < data.count {
+                let count = send(fd, base.advanced(by: sent), data.count - sent, 0)
+                if count <= 0 { return }
+                sent += count
+            }
+        }
+    }
+}
+
+/// 主 App 用的回环客户端：URLSession 取帧，不用任何三方库。
+/// 回环地址不受 ATS 限制、不弹本地网络权限，免费证书也能用。
+/// 所有方法都带 1 秒超时，失败返回失败，不抛异常。
+enum LoopbackFrameClient {
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 1.0
+        config.timeoutIntervalForResource = 1.0
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    enum FrameFetch {
+        case frame(Data, Int) // JPEG、序号
+        case noFrame          // 扩展活着，但还没出第一帧（204）
+        case failed           // 连不上 / 超时 / 坏响应
+    }
+
+    /// 依次试 19876→19879，哪个端口的 /health 通就走哪个。
+    static func probe() async -> Int? {
+        for port in BroadcastLoopback.ports {
+            if await fetchHealth(port: port) != nil {
+                return port
+            }
+        }
+        return nil
+    }
+
+    /// /health 通不通（只判断扩展活没活）。
+    static func fetchHealth(port: Int) async -> (frames: Int, lastFrameAt: TimeInterval)? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/health") else { return nil }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (json["alive"] as? NSNumber)?.boolValue == true else { return nil }
+            let frames = (json["frames"] as? NSNumber)?.intValue ?? 0
+            let last = (json["lastFrameAt"] as? NSNumber)?.doubleValue ?? 0
+            return (frames, last)
+        } catch {
+            return nil
+        }
+    }
+
+    /// 取最新一帧（约 0.2 秒调一次）。
+    static func fetchFrame(port: Int) async -> FrameFetch {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/frame.jpg") else { return .failed }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse else { return .failed }
+            switch http.statusCode {
+            case 200:
+                guard !data.isEmpty,
+                      let sequence = sequence(from: http) else { return .failed }
+                return .frame(data, sequence)
+            case 204:
+                return .noFrame
+            default:
+                return .failed
+            }
+        } catch {
+            return .failed
+        }
+    }
+
+    /// 用户改了示波器种类/波形模式就推一次（发完不管，失败下次探测到端口时再推）。
+    static func pushSelection(port: Int, kind: FloatingScopeKind, mode: FloatingWaveformMode) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/selection?kind=\(kind.rawValue)&mode=\(mode.rawValue)") else { return }
+        session.dataTask(with: url).resume()
+    }
+
+    private static func sequence(from response: HTTPURLResponse) -> Int? {
+        for (key, value) in response.allHeaderFields {
+            guard let keyString = key as? String,
+                  keyString.lowercased() == "x-frame-sequence",
+                  let valueString = value as? String,
+                  let sequence = Int(valueString) else { continue }
+            return sequence
+        }
+        return nil
+    }
+}
