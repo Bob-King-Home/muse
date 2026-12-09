@@ -116,7 +116,7 @@ jobs:
           sleep 5
           xcrun simctl io "$UDID" screenshot sim-home.png
           xcrun simctl terminate "$UDID" com.example.livescopes || true
-          xcrun simctl launch "$UDID" com.example.livescopes -ShowFloatingPage
+          xcrun simctl launch "$UDID" com.example.livescopes -ShowFloatingPage -TestPasteboardFrame
           sleep 5
           xcrun simctl io "$UDID" screenshot sim-floating.png
           ls -lh sim-*.png
