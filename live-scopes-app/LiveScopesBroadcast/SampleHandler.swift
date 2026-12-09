@@ -198,6 +198,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             // 只在未知格式时走，常见格式还是走上面两条快路；转不出来返回 nil。
             return sampleViaCoreImage(buffer: buffer, targetWidth: targetWidth)
         }
+        return (rgb, outW, outH)
     }
 
     /// 像素格式的 FourCC（比如 420v），记进 /health 方便定位。
