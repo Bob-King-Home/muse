@@ -33,6 +33,29 @@ final class SampleBufferVideoCallView: UIView {
 final class FloatingScopesManager: NSObject, ObservableObject {
     static let shared = FloatingScopesManager()
 
+    /// 画面走哪条通道：共享容器优先，打不开就走剪贴板。
+    enum FrameChannel {
+        case sharedContainer
+        case pasteboard
+    }
+
+    /// 调试图：启动参数 -TestPasteboardFrame 强制走剪贴板通道（模拟器验证用）。
+    static let testPasteboardFrame = ProcessInfo.processInfo.arguments.contains("-TestPasteboardFrame")
+
+    /// 剪贴板通道下，超这么久没新帧就当抓屏停了
+    private static let pasteboardStaleAfter: TimeInterval = 3
+
+    /// 当前走哪条通道（悬浮页诊断行显示用）。容器打不开时自动走剪贴板。
+    @Published private(set) var channel: FrameChannel
+
+    /// 诊断行文案：共享容器正常 / 走剪贴板通道
+    var channelText: String {
+        switch channel {
+        case .sharedContainer: return "正常"
+        case .pasteboard: return "走剪贴板通道"
+        }
+    }
+
     enum Status: Equatable {
         case idle
         case waitingBroadcast
@@ -75,10 +98,18 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     private var pipPossibleObservation: NSKeyValueObservation?
     private var pumpTimer: Timer?
     private var lastSequence = -1
+    private var lastPasteboardSequence = -1
     private var pixelBufferPool: CVPixelBufferPool?
     private var pendingAutoStart = false
 
     override init() {
+        // 通道在启动时定好：测试参数强制走剪贴板；否则容器能打开就走容器，打不开走剪贴板。
+        // 容器状态装机后不会变，运行中不用再判断。
+        if Self.testPasteboardFrame || BroadcastShared.sharedContainerURL() == nil {
+            channel = .pasteboard
+        } else {
+            channel = .sharedContainer
+        }
         super.init()
         // 读回上次选好的示波器种类
         let defaults = BroadcastShared.sharedDefaults()
@@ -148,11 +179,8 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         self.callVC = callVC
         self.contentView = contentView
         self.pipController = controller
-        // 共享容器打不开（免费证书重签时 App Groups 被 stripped 的常见表现），
-        // 扩展写不进帧、主 App 读不到帧，小窗会一直没画面：直接在状态里说明。
-        if BroadcastShared.sharedContainerURL() == nil, status == .idle {
-            status = .error("共享容器打不开，悬浮可能没画面")
-        }
+        // 共享容器打不开时走剪贴板通道兜底，不再直接报错
+        // （以前这里报“共享容器打不开，悬浮可能没画面”；现在有兜底路，不用报）
         // 等画中画就绪再开（参考文章第 2 节：没就绪就调 start 会静默失败）
         pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
             self?.maybeAutoStart()
@@ -166,6 +194,8 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         defaults.set(scopeKind.rawValue, forKey: BroadcastShared.pipScopeKindKey)
         defaults.set(waveformMode.rawValue, forKey: BroadcastShared.pipWaveformModeKey)
         defaults.synchronize()
+        // 容器打不开时，扩展靠剪贴板读用户的选择（共享 UserDefaults 各进程不通）
+        BroadcastPasteboard.writeSelection(kind: scopeKind, mode: waveformMode)
     }
 
     // MARK: - 流程
@@ -175,6 +205,11 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     /// 明确点过“收起小窗”后不自动开（stopFloating 会把 pendingAutoStart 关掉）。
     func armAutoStart() {
         pendingAutoStart = true
+        // 剪贴板通道不靠共享 UserDefaults 判断是否在抓屏，靠剪贴板里有没有新帧：
+        // 进页就开泵，让泵自己判断（容器那路还是等扩展的状态通知再开泵）
+        if channel == .pasteboard {
+            startPump()
+        }
     }
 
     /// 用户点了“开始悬浮小窗”（次要操作）。
@@ -204,6 +239,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     }
 
     private func handleBroadcastChange(_ broadcasting: Bool) {
+        // 剪贴板通道：共享 UserDefaults 是各进程自己的，读到的状态永远是假的；
+        // 抓屏状态改由剪贴板新帧推导（见 pumpPasteboardTick），这里不处理。
+        guard channel == .sharedContainer else { return }
         isBroadcasting = broadcasting
         if broadcasting {
             startPump()
@@ -244,6 +282,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     private func startPump() {
         stopPump()
         lastSequence = -1
+        lastPasteboardSequence = -1
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             self?.pumpTick()
         }
@@ -257,21 +296,63 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     }
 
     private func pumpTick() {
+        switch channel {
+        case .sharedContainer:
+            pumpContainerTick()
+        case .pasteboard:
+            pumpPasteboardTick()
+        }
+    }
+
+    /// 容器那路：靠共享 UserDefaults 的序号认新帧，读容器里的 PNG。
+    private func pumpContainerTick() {
         guard isBroadcasting else { return }
         let defaults = BroadcastShared.sharedDefaults()
         let sequence = defaults.integer(forKey: BroadcastShared.frameSequenceKey)
         guard sequence > 0, sequence != lastSequence else { return }
         guard let url = BroadcastShared.sharedContainerURL()?.appendingPathComponent(BroadcastShared.frameFileName),
               let data = try? Data(contentsOf: url),
-              let uiImage = UIImage(data: data),
-              let cgImage = uiImage.cgImage else { return }
+              let uiImage = UIImage(data: data) else { return }
+        applyFrame(uiImage, sequence: sequence, fromPasteboard: false)
+    }
+
+    /// 剪贴板那路：不靠共享 UserDefaults（各进程不通），直接读剪贴板里的 JPEG + 序号。
+    /// 扩展停了之后剪贴板里还会留着最后一帧，所以不能只看“有没有帧”，
+    /// 要看“新帧来没来”：超 3 秒没新帧就当抓屏停了。
+    /// （调试图 -TestPasteboardFrame 下只有一张静态测试帧，不判过期。）
+    private func pumpPasteboardTick() {
+        if !Self.testPasteboardFrame,
+           isBroadcasting,
+           let last = lastFrameAt,
+           Date().timeIntervalSince(last) > Self.pasteboardStaleAfter {
+            isBroadcasting = false
+            if status == .broadcasting || status == .waitingBroadcast {
+                status = .idle
+            }
+        }
+        guard let frame = BroadcastPasteboard.readFrame(),
+              frame.sequence != lastPasteboardSequence else { return }
+        applyFrame(frame.image, sequence: frame.sequence, fromPasteboard: true)
+    }
+
+    /// 两路共用：新帧进来 → 更新预览和“上次收到画面”，喂给画中画小窗。
+    /// 剪贴板那路还会顺带把“是不是在抓屏”置为真（状态不靠 UserDefaults）。
+    private func applyFrame(_ uiImage: UIImage, sequence: Int, fromPasteboard: Bool) {
         lastSequence = sequence
+        lastPasteboardSequence = sequence
         lastFrameAt = Date()
         previewImage = uiImage
+        if fromPasteboard, !isBroadcasting {
+            isBroadcasting = true
+            if status == .idle || status == .waitingBroadcast {
+                status = .broadcasting
+            }
+        }
         if !hasFirstFrame {
             hasFirstFrame = true
             maybeAutoStart()
         }
+        guard let cgImage = uiImage.cgImage else { return }
         enqueue(image: cgImage)
     }
 
