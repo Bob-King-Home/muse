@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import UIKit
 
@@ -53,6 +54,12 @@ final class LoopbackFrameServer {
     private var lastFrameAt: TimeInterval = 0
     private var selectionKind = FloatingScopeKind.combo
     private var selectionMode = FloatingWaveformMode.luma
+    /// 扩展出帧定位（真机上一次就能定位，不用再猜）：
+    /// 收到多少个画面样本 / 其中多少个是视频帧 / 最近一次算帧失败的原因。
+    /// 样本数是 0 = 系统根本没给扩展送画面；视频帧 >0 但出帧数是 0 = 算帧被拦住了。
+    private var sampleCount = 0
+    private var videoSampleCount = 0
+    private var lastError = ""
 
     private var listenFD: Int32 = -1
     private var running = false
@@ -122,6 +129,23 @@ final class LoopbackFrameServer {
         latestSequence = sequence
         frameCount += 1
         lastFrameAt = Date().timeIntervalSince1970
+        lastError = ""
+        lock.unlock()
+    }
+
+    /// 系统每送一个画面样本调一次（processSampleBuffer 开头调，节流之前调，
+    /// 这样就算被节流拦了也能数到）。
+    func noteSample(video: Bool) {
+        lock.lock()
+        sampleCount += 1
+        if video { videoSampleCount += 1 }
+        lock.unlock()
+    }
+
+    /// 算帧在某一步失败时记一句原因（大白话，状态卡直接显示）。
+    func noteError(_ reason: String) {
+        lock.lock()
+        lastError = reason
         lock.unlock()
     }
 
@@ -206,10 +230,24 @@ final class LoopbackFrameServer {
     private func sendHealth(_ fd: Int32) {
         lock.lock()
         let frames = frameCount
+        let samples = sampleCount
+        let videoSamples = videoSampleCount
         let last = lastFrameAt
+        let error = lastError
         lock.unlock()
-        let json = "{\"alive\":true,\"frames\":\(frames),\"lastFrameAt\":\(Int(last))}"
-        sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: Data(json.utf8)))
+        // /health 要能区分三种状态：连不上 = 扩展没响应；
+        // 连得上、出帧数是 0 = 扩展活着但没出帧（看 samples/lastError 定位）；
+        // 出帧数在涨 = 正常出帧。
+        let dict: [String: Any] = [
+            "alive": true,
+            "frames": frames,
+            "samples": samples,
+            "videoSamples": videoSamples,
+            "lastFrameAt": Int(last),
+            "lastError": error,
+        ]
+        let body = (try? JSONSerialization.data(withJSONObject: dict)) ?? Data("{\"alive\":true}".utf8)
+        sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: body))
     }
 
     private func sendSelection(_ fd: Int32, query: String) {
@@ -280,27 +318,42 @@ enum LoopbackFrameClient {
         case failed           // 连不上 / 超时 / 坏响应
     }
 
-    /// 依次试 19876→19879，哪个端口的 /health 通就走哪个。
-    static func probe() async -> Int? {
+    /// /health 回来的扩展状态：出帧数、样本数、最近失败原因。
+    /// 出帧数是 0 但样本数 >0 = 扩展活着、系统在送画面，但算帧被拦住了；
+    /// 样本数也是 0 = 系统根本没给扩展送画面。
+    struct Health {
+        let frames: Int
+        let samples: Int
+        let videoSamples: Int
+        let lastFrameAt: TimeInterval
+        let lastError: String
+    }
+
+    /// 依次试 19876→19879，哪个端口的 /health 通就走哪个，连同健康状态一起返回。
+    static func probe() async -> (port: Int, health: Health)? {
         for port in BroadcastLoopback.ports {
-            if await fetchHealth(port: port) != nil {
-                return port
+            if let health = await fetchHealth(port: port) {
+                return (port, health)
             }
         }
         return nil
     }
 
-    /// /health 通不通（只判断扩展活没活）。
-    static func fetchHealth(port: Int) async -> (frames: Int, lastFrameAt: TimeInterval)? {
+    /// /health 通不通（只判断扩展活没活，顺带拿出帧定位信息）。
+    static func fetchHealth(port: Int) async -> Health? {
         guard let url = URL(string: "http://127.0.0.1:\(port)/health") else { return nil }
         do {
             let (data, response) = try await session.data(from: url)
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   (json["alive"] as? NSNumber)?.boolValue == true else { return nil }
-            let frames = (json["frames"] as? NSNumber)?.intValue ?? 0
-            let last = (json["lastFrameAt"] as? NSNumber)?.doubleValue ?? 0
-            return (frames, last)
+            return Health(
+                frames: (json["frames"] as? NSNumber)?.intValue ?? 0,
+                samples: (json["samples"] as? NSNumber)?.intValue ?? 0,
+                videoSamples: (json["videoSamples"] as? NSNumber)?.intValue ?? 0,
+                lastFrameAt: (json["lastFrameAt"] as? NSNumber)?.doubleValue ?? 0,
+                lastError: json["lastError"] as? String ?? ""
+            )
         } catch {
             return nil
         }
