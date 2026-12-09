@@ -43,7 +43,10 @@ class Handler(BaseHTTPRequestHandler):
                        {"X-Frame-Sequence": str(counter[0])})
         elif path == "/health":
             body = json.dumps({"alive": True, "frames": counter[0],
-                               "lastFrameAt": int(time.time())}).encode()
+                               "samples": counter[0] * 6,
+                               "videoSamples": counter[0] * 6,
+                               "lastFrameAt": int(time.time()),
+                               "lastError": ""}).encode()
             self._send(200, "application/json", body)
         elif path == "/selection":
             self._send(200, "application/json",
