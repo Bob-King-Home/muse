@@ -136,12 +136,12 @@ struct HomeView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: 三种示波器：三个小卡片（名字和悬浮页的选择器是同一套词）
+    // MARK: 三种显示：三个小卡片（名字和悬浮页的选择器是同一套词）
 
     private var scopeCards: some View {
         HStack(spacing: 12) {
-            scopeMiniCard(label: "波形图") {
-                HomeWaveformGlyph()
+            scopeMiniCard(label: "读数") {
+                HomeGaugeGlyph()
                     .stroke(MonitorTheme.accentSoft, lineWidth: 1.5)
             }
             scopeMiniCard(label: "矢量示波器") {
@@ -214,20 +214,17 @@ struct HomeHeroWaveform: Shape {
     }
 }
 
-/// 波形小图标：一条短正弦线。
-struct HomeWaveformGlyph: Shape {
+/// 读数小图标：仪表盘弧线 + 指针。
+struct HomeGaugeGlyph: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        let midY = rect.height * 0.5
-        let amplitude = rect.height * 0.32
-        for x in stride(from: CGFloat(0), through: rect.width, by: 1) {
-            let y = midY + sin(x / rect.width * .pi * 2) * amplitude
-            if x == 0 {
-                path.move(to: CGPoint(x: x, y: y))
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y))
-            }
-        }
+        let center = CGPoint(x: rect.midX, y: rect.height * 0.85)
+        let radius = min(rect.width, rect.height) / 2
+        path.addArc(center: center, radius: radius, startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+        // 指针：指向右上
+        let tip = CGPoint(x: center.x + radius * 0.6, y: center.y - radius * 0.6)
+        path.move(to: center)
+        path.addLine(to: tip)
         return path
     }
 }
