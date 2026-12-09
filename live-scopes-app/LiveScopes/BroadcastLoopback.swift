@@ -86,7 +86,7 @@ final class LoopbackFrameServer {
             var addr = sockaddr_in()
             addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = in_port_t(htons(UInt16(candidate)))
+            addr.sin_port = UInt16(candidate).bigEndian
             addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
             let bound = withUnsafePointer(to: &addr) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
