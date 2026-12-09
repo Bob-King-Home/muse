@@ -23,6 +23,7 @@ struct FloatingScopesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 previewBlock
+                adviceBlock
                 statusBlock
                 actionsBlock
                 kindBlock
@@ -67,6 +68,38 @@ struct FloatingScopesView: View {
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(MonitorTheme.border, lineWidth: 1)
             )
+        }
+    }
+
+    // MARK: 建议句（不在图里，显示在预览图下方：正常文字，能换行、不截断。
+    // 小窗（PiP）里只有示波器图本身，没有这句。）
+
+    @ViewBuilder
+    private var adviceBlock: some View {
+        if let advice = manager.adviceText {
+            HStack(alignment: .top, spacing: 8) {
+                Circle()
+                    .fill(adviceDotColor)
+                    .frame(width: 7, height: 7)
+                    .padding(.top, 5)
+                Text(advice)
+                    .font(.system(size: 13))
+                    .foregroundColor(MonitorTheme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .background(MonitorTheme.panel)
+            .cornerRadius(12)
+        }
+    }
+
+    /// 建议句圆点的颜色：严重红、注意琥珀、良好绿
+    private var adviceDotColor: Color {
+        switch manager.adviceLevel {
+        case "severe": return .red
+        case "notice": return MonitorTheme.amber
+        case "good": return MonitorTheme.accentSoft
+        default: return Color.white.opacity(0.35)
         }
     }
 
