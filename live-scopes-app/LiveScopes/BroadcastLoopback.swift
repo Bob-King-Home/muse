@@ -10,10 +10,11 @@ import UIKit
 /// 不需要任何 entitlement，免费证书也能用。
 ///
 /// 三个接口：
-/// - GET /frame.jpg：最新一帧示波器 JPEG（360×270，质量 0.6），
+/// - GET /frame.jpg：最新一帧示波器 JPEG（720×540，质量 0.85），
 ///   响应头 X-Frame-Sequence 是帧序号；还没出帧时回 204。
-/// - GET /health：{"alive":true,"frames":已出帧数,"lastFrameAt":上次出帧时间戳}，
-///   主 App 靠它判断扩展本身活没活。
+/// - GET /health：{"alive":true,"frames":已出帧数,"lastFrameAt":上次出帧时间戳,
+///   "advice":最新一条建议,"adviceLevel":"severe"|"notice"|"good"}，
+///   主 App 靠它判断扩展本身活没活、拿建议句显示在预览图下方。
 /// - GET /selection?kind=combo&mode=luma：主 App 告诉扩展用户选了哪种示波器
 ///   （容器打不开时共享 UserDefaults 各进程不通，选择只能走这条路）。
 ///
@@ -22,13 +23,14 @@ import UIKit
 enum BroadcastLoopback {
     /// 依次试这几个端口：首选 19876，被占了就往后顺延
     static let ports = [19876, 19877, 19878, 19879]
-    /// 画面宽度：沿用小窗内容宽度 360（原图 480×360，4:3 不变）
-    static let frameWidth: CGFloat = 360
-    static let frameHeight: CGFloat = 270
-    /// JPEG 质量：0.6，360×270 一张约 20–40KB，5fps 也没压力
-    static let jpegQuality: CGFloat = 0.6
+    /// 画面宽度：720（渲染画布 720×540，4:3，和预览面板比例一致）
+    static let frameWidth: CGFloat = 720
+    static let frameHeight: CGFloat = 540
+    /// JPEG 质量：0.85——720×540 一张约 60–120KB（示波器图大面积纯黑，压得住），
+    /// 5fps 走本机回环没压力；旧的 360×270、0.6 在小窗里糊得看不清，已弃用。
+    static let jpegQuality: CGFloat = 0.85
 
-    /// 示波器 CGImage 缩到 360×270、压成 JPEG（扩展每帧调一次）。
+    /// 示波器 CGImage 缩到 720×540、压成 JPEG（扩展每帧调一次）。
     static func jpegData(from cgImage: CGImage) -> Data? {
         let size = CGSize(width: frameWidth, height: frameHeight)
         let format = UIGraphicsImageRendererFormat()
@@ -52,6 +54,10 @@ final class LoopbackFrameServer {
     private var latestSequence = 0
     private var frameCount = 0
     private var lastFrameAt: TimeInterval = 0
+    /// 最新一条建议句 + 级别（扩展每帧算好后一起存下，/health 带给主 App；
+    /// 建议句不再 baked 进 JPEG，主 App 显示在预览图下方的正常文字里）。
+    private var latestAdvice = ""
+    private var latestAdviceLevel = ""
     private var selectionKind = FloatingScopeKind.combo
     private var selectionMode = FloatingWaveformMode.luma
     /// 扩展出帧定位（真机上一次就能定位，不用再猜）：
@@ -122,14 +128,16 @@ final class LoopbackFrameServer {
         if fd >= 0 { close(fd) }
     }
 
-    /// 扩展每算出一帧调一次：存下 JPEG，等主 App 来取。
-    func updateFrame(jpeg: Data, sequence: Int) {
+    /// 扩展每算出一帧调一次：存下 JPEG 和当时的建议句，等主 App 来取。
+    func updateFrame(jpeg: Data, sequence: Int, advice: String = "", adviceLevel: String = "") {
         lock.lock()
         latestJPEG = jpeg
         latestSequence = sequence
         frameCount += 1
         lastFrameAt = Date().timeIntervalSince1970
         lastError = ""
+        latestAdvice = advice
+        latestAdviceLevel = adviceLevel
         lock.unlock()
     }
 
@@ -234,10 +242,12 @@ final class LoopbackFrameServer {
         let videoSamples = videoSampleCount
         let last = lastFrameAt
         let error = lastError
+        let advice = latestAdvice
+        let adviceLevel = latestAdviceLevel
         lock.unlock()
         // /health 要能区分三种状态：连不上 = 扩展没响应；
         // 连得上、出帧数是 0 = 扩展活着但没出帧（看 samples/lastError 定位）；
-        // 出帧数在涨 = 正常出帧。
+        // 出帧数在涨 = 正常出帧。建议句也顺带给主 App，显示在预览图下方。
         let dict: [String: Any] = [
             "alive": true,
             "frames": frames,
@@ -245,6 +255,8 @@ final class LoopbackFrameServer {
             "videoSamples": videoSamples,
             "lastFrameAt": Int(last),
             "lastError": error,
+            "advice": advice,
+            "adviceLevel": adviceLevel,
         ]
         let body = (try? JSONSerialization.data(withJSONObject: dict)) ?? Data("{\"alive\":true}".utf8)
         sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: body))
@@ -320,7 +332,7 @@ enum LoopbackFrameClient {
         case failed           // 连不上 / 超时 / 坏响应
     }
 
-    /// /health 回来的扩展状态：出帧数、样本数、最近失败原因。
+    /// /health 回来的扩展状态：出帧数、样本数、最近失败原因、最新一条建议句。
     /// 出帧数是 0 但样本数 >0 = 扩展活着、系统在送画面，但算帧被拦住了；
     /// 样本数也是 0 = 系统根本没给扩展送画面。
     struct Health {
@@ -329,6 +341,8 @@ enum LoopbackFrameClient {
         let videoSamples: Int
         let lastFrameAt: TimeInterval
         let lastError: String
+        let advice: String
+        let adviceLevel: String
     }
 
     /// 依次试 19876→19879，哪个端口的 /health 通就走哪个，连同健康状态一起返回。
@@ -354,7 +368,9 @@ enum LoopbackFrameClient {
                 samples: (json["samples"] as? NSNumber)?.intValue ?? 0,
                 videoSamples: (json["videoSamples"] as? NSNumber)?.intValue ?? 0,
                 lastFrameAt: (json["lastFrameAt"] as? NSNumber)?.doubleValue ?? 0,
-                lastError: json["lastError"] as? String ?? ""
+                lastError: json["lastError"] as? String ?? "",
+                advice: json["advice"] as? String ?? "",
+                adviceLevel: json["adviceLevel"] as? String ?? ""
             )
         } catch {
             return nil
