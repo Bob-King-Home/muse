@@ -9,13 +9,15 @@ import UIKit
 /// 主 App 用 HTTP 取帧。回环地址不走外网、不触发本地网络权限弹窗，
 /// 不需要任何 entitlement，免费证书也能用。
 ///
-/// 三个接口：
+/// 三个接口（v2.4 加第四个）：
 /// - GET /frame.jpg：最新一帧示波器 JPEG（720×540，质量 0.85），
 ///   响应头 X-Frame-Sequence 是帧序号；还没出帧时回 204。
 /// - GET /health：{"alive":true,"frames":已出帧数,"lastFrameAt":上次出帧时间戳,
 ///   "advice":最新一条建议,"adviceLevel":"severe"|"notice"|"good"}，
 ///   主 App 靠它判断扩展本身活没活、拿建议句显示在预览图下方。
-/// - GET /selection?kind=combo&mode=luma：主 App 告诉扩展用户选了哪种示波器
+/// - GET /metrics：最新一帧的实时读数 JSON（清晰度/人脸/偏色/溢出，
+///   见 FrameMetrics），主 App 每 0.2 秒随帧一起取；还没算出时回 204。
+/// - GET /selection?kind=readings：主 App 告诉扩展用户选了哪档显示
 ///   （容器打不开时共享 UserDefaults 各进程不通，选择只能走这条路）。
 ///
 /// 扩展和主 App 是两个进程，互相调不到方法：扩展用 LoopbackFrameServer，
@@ -58,8 +60,9 @@ final class LoopbackFrameServer {
     /// 建议句不再 baked 进 JPEG，主 App 显示在预览图下方的正常文字里）。
     private var latestAdvice = ""
     private var latestAdviceLevel = ""
-    private var selectionKind = FloatingScopeKind.combo
-    private var selectionMode = FloatingWaveformMode.luma
+    /// 最新一帧的实时读数（扩展每帧算好后一起存下，走 /metrics 给主 App）
+    private var latestMetrics: FrameMetrics?
+    private var selectionKind = FloatingScopeKind.readings
     /// 扩展出帧定位（真机上一次就能定位，不用再猜）：
     /// 收到多少个画面样本 / 其中多少个是视频帧 / 最近一次算帧失败的原因。
     /// 样本数是 0 = 系统根本没给扩展送画面；视频帧 >0 但出帧数是 0 = 算帧被拦住了。
@@ -128,8 +131,8 @@ final class LoopbackFrameServer {
         if fd >= 0 { close(fd) }
     }
 
-    /// 扩展每算出一帧调一次：存下 JPEG 和当时的建议句，等主 App 来取。
-    func updateFrame(jpeg: Data, sequence: Int, advice: String = "", adviceLevel: String = "") {
+    /// 扩展每算出一帧调一次：存下 JPEG 和当时的建议句、实时读数，等主 App 来取。
+    func updateFrame(jpeg: Data, sequence: Int, advice: String = "", adviceLevel: String = "", metrics: FrameMetrics? = nil) {
         lock.lock()
         latestJPEG = jpeg
         latestSequence = sequence
@@ -138,6 +141,7 @@ final class LoopbackFrameServer {
         lastError = ""
         latestAdvice = advice
         latestAdviceLevel = adviceLevel
+        if let metrics { latestMetrics = metrics }
         lock.unlock()
     }
 
@@ -157,11 +161,11 @@ final class LoopbackFrameServer {
         lock.unlock()
     }
 
-    /// 当前用户选的示波器种类/波形模式（主 App 通过 /selection 推过来）。
-    func currentSelection() -> (kind: FloatingScopeKind, mode: FloatingWaveformMode) {
+    /// 当前用户选的显示档位（主 App 通过 /selection 推过来）。
+    func currentSelection() -> FloatingScopeKind {
         lock.lock()
         defer { lock.unlock() }
-        return (selectionKind, selectionMode)
+        return selectionKind
     }
 
     // MARK: - accept 循环
@@ -208,6 +212,8 @@ final class LoopbackFrameServer {
             sendFrame(fd)
         case "/health":
             sendHealth(fd)
+        case "/metrics":
+            sendMetrics(fd)
         case "/selection":
             sendSelection(fd, query: query)
         default:
@@ -215,7 +221,7 @@ final class LoopbackFrameServer {
         }
     }
 
-    // MARK: - 三个接口
+    // MARK: - 四个接口
 
     private func sendFrame(_ fd: Int32) {
         lock.lock()
@@ -262,30 +268,37 @@ final class LoopbackFrameServer {
         sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: body))
     }
 
+    private func sendMetrics(_ fd: Int32) {
+        lock.lock()
+        let metrics = latestMetrics
+        lock.unlock()
+        guard let metrics,
+              let body = try? JSONEncoder().encode(metrics) else {
+            // 还没算出第一帧读数：204，主 App 继续等
+            sendAll(fd, data: Data("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            return
+        }
+        sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: body))
+    }
+
     private func sendSelection(_ fd: Int32, query: String) {
         if !query.isEmpty,
            let components = URLComponents(string: "/selection?" + query),
            let items = components.queryItems {
             var kind = selectionKind
-            var mode = selectionMode
             for item in items {
                 if item.name == "kind", let raw = item.value, let value = FloatingScopeKind(rawValue: raw) {
                     kind = value
                 }
-                if item.name == "mode", let raw = item.value, let value = FloatingWaveformMode(rawValue: raw) {
-                    mode = value
-                }
             }
             lock.lock()
             selectionKind = kind
-            selectionMode = mode
             lock.unlock()
         }
         lock.lock()
         let kind = selectionKind
-        let mode = selectionMode
         lock.unlock()
-        let json = "{\"kind\":\"\(kind.rawValue)\",\"mode\":\"\(mode.rawValue)\"}"
+        let json = "{\"kind\":\"\(kind.rawValue)\"}"
         sendAll(fd, data: httpResponse(status: "200 OK", contentType: "application/json", body: Data(json.utf8)))
     }
 
@@ -398,9 +411,23 @@ enum LoopbackFrameClient {
         }
     }
 
-    /// 用户改了示波器种类/波形模式就推一次（发完不管，失败下次探测到端口时再推）。
-    static func pushSelection(port: Int, kind: FloatingScopeKind, mode: FloatingWaveformMode) {
-        guard let url = URL(string: "http://127.0.0.1:\(port)/selection?kind=\(kind.rawValue)&mode=\(mode.rawValue)") else { return }
+    /// 取最新一帧的实时读数（约 0.2 秒调一次，和取帧一起）。
+    /// 还没算出读数回 204 → nil；连不上/坏响应 → nil。
+    static func fetchMetrics(port: Int) async -> FrameMetrics? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/metrics") else { return nil }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  !data.isEmpty else { return nil }
+            return try? JSONDecoder().decode(FrameMetrics.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    /// 用户改了显示档位就推一次（发完不管，失败下次探测到端口时再推）。
+    static func pushSelection(port: Int, kind: FloatingScopeKind) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/selection?kind=\(kind.rawValue)") else { return }
         session.dataTask(with: url).resume()
     }
 
