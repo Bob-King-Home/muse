@@ -104,6 +104,25 @@ struct FloatingScopesView: View {
                         .font(.system(size: 13))
                         .foregroundColor(channelValueColor)
                 }
+                // 扩展活着但还没出画面、且知道失败原因时，把原因露出来，
+                // 真机上一次就能定位，不用再猜。
+                if manager.channel == .loopback,
+                   manager.loopbackState == .connecting,
+                   !manager.loopbackLastError.isEmpty {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(MonitorTheme.amber)
+                            .frame(width: 7, height: 7)
+                        Text("扩展诊断")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(MonitorTheme.textPrimary)
+                        Text(manager.loopbackLastError)
+                            .font(.system(size: 13))
+                            .foregroundColor(MonitorTheme.amber)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
             }
             .padding(12)
             .background(MonitorTheme.panel)
@@ -111,12 +130,14 @@ struct FloatingScopesView: View {
         }
     }
 
-    /// 状态圆点：抓屏中/小窗已浮是绿，出错是红，其他是灰
+    /// 状态圆点：抓屏中/小窗已浮是绿，出错是红，等第一帧是琥珀，其他是灰
     private var statusDot: some View {
         let color: Color
         switch manager.status {
         case .broadcasting, .pipActive:
             color = MonitorTheme.accentSoft
+        case .waitingFirstFrame:
+            color = MonitorTheme.amber
         case .error:
             color = .red
         default:
