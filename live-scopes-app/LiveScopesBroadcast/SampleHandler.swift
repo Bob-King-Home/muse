@@ -8,7 +8,7 @@ import UIKit
 /// 内存限制很严（扩展进程只有几十 MB），所以：
 /// - 最多每 0.2 秒处理一帧（约 5fps），忙就跳过；
 /// - 帧先下采样到 320 宽再算；
-/// - 每帧都用 autoreleasepool 包起来，不存大图，只写一张 480×360 的 PNG。
+/// - 每帧都用 autoreleasepool 包起来，不存大图，只写一张 720×540 的示波器图。
 final class SampleHandler: RPBroadcastSampleHandler {
 
     private let workQueue = DispatchQueue(label: "livescopes.broadcast", qos: .userInitiated)
@@ -103,7 +103,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             kind = selection.kind
             waveMode = selection.mode
         }
-        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode, advice: topAdvice) else {
+        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode) else {
             LoopbackFrameServer.shared.noteError("画不出示波器图")
             return
         }
@@ -128,9 +128,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
         // 本机通道：画面压成 JPEG 存在扩展的 HTTP 服务里，等主 App 来取。
         // （不用任何权限，免费证书也能用；容器被重签去掉时靠它传画面。）
+        // 建议句也一起存下，走 /health 给主 App——不再 baked 进图里，
+        // 主 App 显示在预览图下方的正常文字里，能换行、不截断。
         // 编码失败也只跳过这帧，别崩扩展。
         if let jpeg = BroadcastLoopback.jpegData(from: cgImage) {
-            LoopbackFrameServer.shared.updateFrame(jpeg: jpeg, sequence: currentSequence)
+            LoopbackFrameServer.shared.updateFrame(
+                jpeg: jpeg, sequence: currentSequence,
+                advice: topAdvice?.text ?? "", adviceLevel: topAdvice?.level.key ?? ""
+            )
         }
     }
 
