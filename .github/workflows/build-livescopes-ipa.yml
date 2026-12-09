@@ -120,6 +120,9 @@ jobs:
             if curl -s --noproxy '*' http://127.0.0.1:19876/health; then
               echo ""
               curl -s --noproxy '*' -D - http://127.0.0.1:19876/frame.jpg -o /dev/null
+              echo "--- /metrics ---"
+              curl -s --noproxy '*' http://127.0.0.1:19876/metrics
+              echo ""
               exit 0
             fi
           done
