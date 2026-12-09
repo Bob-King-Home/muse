@@ -36,6 +36,62 @@ struct ScopeData {
     let skinDeviation: Float
     /// 肤色候选像素占比（0...1）
     let skinRatio: Float
+    /// 清晰度 0...100：拉普拉斯方差取对数映射。参考值（真机未校准）：
+    /// >60 清晰、30–60 偏糊、<30 很糊
+    let sharpness: Float
+    /// 整幅偏色方向 + 程度（程度 = 主导通道均值之差，0...100；0 = 没偏）
+    let castDirection: CastDirection
+    let castAmount: Float
+    /// 人脸：找到最大人脸才算；没找到时 faceFound=false、faceLuma=-1（别硬给数）
+    let faceFound: Bool
+    let faceLuma: Float
+    let faceCastDirection: CastDirection
+    let faceCastAmount: Float
+}
+
+/// 偏色方向（按平均 R/G/B 的通道差判断，和 ScopeAdvisor 是同一套阈值）。
+enum CastDirection: String, Codable {
+    case none, yellow, green, red, blue
+
+    var label: String {
+        switch self {
+        case .none: return "正常"
+        case .yellow: return "偏黄"
+        case .green: return "偏绿"
+        case .red: return "偏红"
+        case .blue: return "偏蓝"
+        }
+    }
+}
+
+/// 一帧的实时读数（扩展算好走 /metrics 给主 App；“存一张”时也一起存）。
+/// 阈值都是参考值，真机未校准，界面上要标明。
+struct FrameMetrics: Codable, Equatable {
+    let sequence: Int
+    let sharpness: Float        // 0...100
+    let highlightClip: Float    // 0...1
+    let shadowClip: Float       // 0...1
+    let meanLuma: Float         // 0...255
+    let castDirection: CastDirection
+    let castAmount: Float       // 0...100
+    let faceFound: Bool
+    let faceLuma: Float         // 0...255，没找到人脸时 -1
+    let faceCastDirection: CastDirection
+    let faceCastAmount: Float   // 0...100
+
+    init(sequence: Int, data: ScopeData) {
+        self.sequence = sequence
+        self.sharpness = data.sharpness
+        self.highlightClip = data.highlightClip
+        self.shadowClip = data.shadowClip
+        self.meanLuma = data.meanLuma
+        self.castDirection = data.castDirection
+        self.castAmount = data.castAmount
+        self.faceFound = data.faceFound
+        self.faceLuma = data.faceLuma
+        self.faceCastDirection = data.faceCastDirection
+        self.faceCastAmount = data.faceCastAmount
+    }
 }
 
 /// 示波器计算：纯 CPU，不用 Metal 也够快。
@@ -45,7 +101,8 @@ enum ScopeEngine {
     static let waveformRows = 100
     static let vectorSize = 128
 
-    static func compute(rgb: [UInt8], width: Int, height: Int) -> ScopeData {
+    /// faceRect：Vision 找到的最大人脸，在采样图里的像素坐标（可选，没传就不算人脸）。
+    static func compute(rgb: [UInt8], width: Int, height: Int, faceRect: CGRect? = nil) -> ScopeData {
         let total = width * height
         var waveLuma = Array(repeating: Array(repeating: Float(0), count: waveformRows), count: waveformColumns)
         var waveR = Array(repeating: Array(repeating: Float(0), count: waveformRows), count: waveformColumns)
@@ -66,6 +123,18 @@ enum ScopeEngine {
         var skinUSum: Float = 0
         var skinVSum: Float = 0
         var skinCount = 0
+        // 亮度图（第二遍算清晰度用）+ 人脸区域累加
+        var lumaMap = [Float](repeating: 0, count: total)
+        let faceX0 = faceRect.map { max(0, Int($0.minX)) } ?? 0
+        let faceX1 = faceRect.map { min(width, Int(ceil($0.maxX))) } ?? 0
+        let faceY0 = faceRect.map { max(0, Int($0.minY)) } ?? 0
+        let faceY1 = faceRect.map { min(height, Int(ceil($0.maxY))) } ?? 0
+        let hasFaceRect = faceRect != nil && faceX1 > faceX0 && faceY1 > faceY0
+        var faceLumaSum: Float = 0
+        var faceRSum: Float = 0
+        var faceGSum: Float = 0
+        var faceBSum: Float = 0
+        var faceCount = 0
 
         for y in 0..<height {
             for x in 0..<width {
@@ -74,11 +143,19 @@ enum ScopeEngine {
                 let g = Float(rgb[i + 1])
                 let b = Float(rgb[i + 2])
                 let lum = 0.299 * r + 0.587 * g + 0.114 * b
+                lumaMap[y * width + x] = lum
                 lumaSum += lum
                 rSum += r
                 gSum += g
                 bSum += b
                 satSum += max(r, g, b) - min(r, g, b)
+                if hasFaceRect && x >= faceX0 && x < faceX1 && y >= faceY0 && y < faceY1 {
+                    faceLumaSum += lum
+                    faceRSum += r
+                    faceGSum += g
+                    faceBSum += b
+                    faceCount += 1
+                }
                 // 肤色候选：暖色（R>G≥B）、亮度适中、饱和度适中
                 if r > g && g >= b && (r - b) >= 15 && (r - b) <= 110 && lum >= 50 && lum <= 220 {
                     skinUSum += b - lum
@@ -137,6 +214,40 @@ enum ScopeEngine {
             }
         }
 
+        // 清晰度：拉普拉斯方差（边缘越锐，方差越大），取对数映射到 0...100。
+        // 方差 100 → 100 分，方差 9 → 约 50 分，方差 1 → 约 15 分。
+        // 参考映射，真机未校准——阈值只作参考，界面上要标明。
+        var lapSum: Float = 0
+        var lapSqSum: Float = 0
+        var lapCount = 0
+        if width >= 3 && height >= 3 {
+            for y in 1..<(height - 1) {
+                for x in 1..<(width - 1) {
+                    let c = lumaMap[y * width + x]
+                    let lap = 4 * c - lumaMap[y * width + x - 1] - lumaMap[y * width + x + 1]
+                        - lumaMap[(y - 1) * width + x] - lumaMap[(y + 1) * width + x]
+                    lapSum += lap
+                    lapSqSum += lap * lap
+                    lapCount += 1
+                }
+            }
+        }
+        let lapMean = lapCount > 0 ? lapSum / Float(lapCount) : 0
+        let lapVar = lapCount > 0 ? max(0, lapSqSum / Float(lapCount) - lapMean * lapMean) : 0
+        let sharpness = min(100, max(0, 100 * log10(1 + lapVar) / 2.0))
+
+        let meanR = total > 0 ? rSum / Float(total) : 0
+        let meanG = total > 0 ? gSum / Float(total) : 0
+        let meanB = total > 0 ? bSum / Float(total) : 0
+        let (castDirection, castAmount) = Self.cast(r: meanR, g: meanG, b: meanB)
+
+        // 人脸：区域太小（采样图里不到 100 像素）不算，当没找到
+        let faceFound = faceCount > 100
+        let faceLuma: Float = faceFound ? faceLumaSum / Float(faceCount) : -1
+        let (faceCastDirection, faceCastAmount) = faceFound
+            ? Self.cast(r: faceRSum / Float(faceCount), g: faceGSum / Float(faceCount), b: faceBSum / Float(faceCount))
+            : (.none, 0)
+
         return ScopeData(
             sampleWidth: width,
             sampleHeight: height,
@@ -152,13 +263,30 @@ enum ScopeEngine {
             highlightClip: total > 0 ? Float(highlight) / Float(total) : 0,
             shadowClip: total > 0 ? Float(shadow) / Float(total) : 0,
             meanLuma: total > 0 ? lumaSum / Float(total) : 0,
-            meanR: total > 0 ? rSum / Float(total) : 0,
-            meanG: total > 0 ? gSum / Float(total) : 0,
-            meanB: total > 0 ? bSum / Float(total) : 0,
+            meanR: meanR,
+            meanG: meanG,
+            meanB: meanB,
             meanSaturation: total > 0 ? satSum / Float(total) : 0,
             skinDeviation: skinDeviation,
-            skinRatio: total > 0 ? Float(skinCount) / Float(total) : 0
+            skinRatio: total > 0 ? Float(skinCount) / Float(total) : 0,
+            sharpness: sharpness,
+            castDirection: castDirection,
+            castAmount: castAmount,
+            faceFound: faceFound,
+            faceLuma: faceLuma,
+            faceCastDirection: faceCastDirection,
+            faceCastAmount: faceCastAmount
         )
+    }
+
+    /// 偏色判断（和 ScopeAdvisor 同一套阈值：通道差够大才报）。
+    /// 返回方向 + 程度（程度 = 主导通道差，0...100）。
+    static func cast(r: Float, g: Float, b: Float) -> (CastDirection, Float) {
+        if r - b > 15 && r - g > 20 { return (.red, min(100, r - g)) }
+        if b - r > 15 && b - g > 20 { return (.blue, min(100, b - g)) }
+        if g - r > 15 && g - b > 15 { return (.green, min(100, g - b)) }
+        if r - b > 15 && g - b > 15 { return (.yellow, min(100, r - b)) }
+        return (.none, 0)
     }
 
     // MARK: - 伪彩色 / 斑马纹（叠在画面上的小图）
