@@ -96,8 +96,8 @@ struct FloatingScopesView: View {
                 Text("共享容器")
                     .foregroundColor(MonitorTheme.textPrimary)
                 Spacer()
-                Text(BroadcastShared.sharedContainerURL() == nil ? "打不开，小窗会没画面" : "正常")
-                    .foregroundColor(BroadcastShared.sharedContainerURL() == nil ? .orange : MonitorTheme.textSecondary)
+                Text(manager.channelText)
+                    .foregroundColor(manager.channel == .pasteboard ? .orange : MonitorTheme.textSecondary)
             }
             if let lastFrameAt = manager.lastFrameAt {
                 HStack {
