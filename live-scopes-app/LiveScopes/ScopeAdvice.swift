@@ -16,6 +16,15 @@ enum AdviceLevel {
         case .good: return "良好"
         }
     }
+
+    /// 传给主 App 的级别键（/health 的 adviceLevel 字段；主 App 按它给建议句配圆点颜色）
+    var key: String {
+        switch self {
+        case .severe: return "severe"
+        case .notice: return "notice"
+        case .good: return "good"
+        }
+    }
 }
 
 /// 一条智能建议：一句话大白话 + 级别。
