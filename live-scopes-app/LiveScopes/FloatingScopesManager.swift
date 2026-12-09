@@ -70,6 +70,13 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     /// 为空 = 没失败过，或扩展还没收到过画面样本。
     @Published private(set) var loopbackLastError = ""
 
+    /// 最新一条建议句（本机通道下从 /health 拿；建议句不再 baked 进图里，
+    /// 界面显示在预览图下方，能换行、不截断；小窗里只有示波器图，没有这句）。
+    /// 共享容器那路没有 /health，拿不到建议句，就不显示。
+    @Published private(set) var adviceText: String?
+    /// 建议级别键：severe / notice / good（界面按它给建议句配圆点颜色）
+    @Published private(set) var adviceLevel = ""
+
     /// 诊断行文案：共享容器正常 / 本机通道通、画面在走 / 扩展没响应
     /// （按 /health 的结果说：连不上 = 扩展没响应；连得上、出帧数是 0 = 扩展在跑但还没出画面）
     var channelText: String {
@@ -139,7 +146,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         didSet { saveSelection() }
     }
 
-    /// 画中画内容尺寸：480×360 的图，4:3
+    /// 画中画内容尺寸：窗口 360×270 点，4:3；喂给小窗的画面是 720×540 像素
     static let pipContentSize = CGSize(width: 360, height: 270)
 
     private let statusObserver = BroadcastStatusObserver()
@@ -157,6 +164,8 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     private var loopbackFetchInFlight = false
     /// 用户点过大抓屏按钮（扩展没响应时靠它判断：点了还没通才是真没响应）
     private var captureRequested = false
+    /// 本机通道：取帧泵的滴答数，每 5 滴（约 1 秒）顺带取一次 /health 刷新建议句
+    private var healthTick = 0
     private var pixelBufferPool: CVPixelBufferPool?
     private var pendingAutoStart = false
 
@@ -280,6 +289,8 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         isBroadcasting = false
         captureRequested = false
         pendingAutoStart = false
+        adviceText = nil
+        adviceLevel = ""
         if channel == .loopback {
             loopbackState = .notStarted
             loopbackLastError = ""
@@ -441,6 +452,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
                         } else {
                             self.loopbackLastError = probe.health.lastError
                         }
+                        // 建议句也一起拿过来（/health 里带的）
+                        self.adviceText = probe.health.advice.isEmpty ? nil : probe.health.advice
+                        self.adviceLevel = probe.health.adviceLevel
                         if self.loopbackState == .notStarted || self.loopbackState == .noResponse {
                             self.loopbackState = .connecting
                         }
@@ -469,9 +483,18 @@ final class FloatingScopesManager: NSObject, ObservableObject {
                 return
             }
             let port = self.loopbackPort!
+            self.healthTick += 1
+            // 每 5 滴（约 1 秒）顺带取一次 /health，刷新建议句和失败原因
+            let refreshHealth = self.healthTick % 5 == 0
             let result = await LoopbackFrameClient.fetchFrame(port: port)
+            let health = refreshHealth ? await LoopbackFrameClient.fetchHealth(port: port) : nil
             await MainActor.run {
                 self.loopbackFetchInFlight = false
+                if let health {
+                    self.adviceText = health.advice.isEmpty ? nil : health.advice
+                    self.adviceLevel = health.adviceLevel
+                    self.loopbackLastError = health.lastError
+                }
                 switch result {
                 case .frame(let data, let sequence):
                     guard sequence != self.lastSequence,
@@ -527,14 +550,14 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         layer.enqueue(sampleBuffer)
     }
 
-    // MARK: - CGImage → CMSampleBuffer（480×360，BGRA）
+    // MARK: - CGImage → CMSampleBuffer（720×540，BGRA）
 
     private func makePixelBufferPool() -> CVPixelBufferPool? {
         if let pool = pixelBufferPool { return pool }
         let attrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 480,
-            kCVPixelBufferHeightKey as String: 360,
+            kCVPixelBufferWidthKey as String: 720,
+            kCVPixelBufferHeightKey as String: 540,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:],
         ]
         var pool: CVPixelBufferPool?
@@ -553,13 +576,13 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
         guard let ctx = CGContext(
             data: CVPixelBufferGetBaseAddress(pb),
-            width: 480, height: 360,
+            width: 720, height: 540,
             bitsPerComponent: 8,
             bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 480, height: 360))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: 720, height: 540))
         var formatDescription: CMVideoFormatDescription?
         guard CMVideoFormatDescriptionCreateForImageBuffer(
             allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &formatDescription
