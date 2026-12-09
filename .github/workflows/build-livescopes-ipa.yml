@@ -108,6 +108,16 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
 
+      - name: Start loopback test server
+        run: |
+          # 模拟广播扩展的 HTTP 服务：App 在模拟器里走本机通道取帧，
+          # 验证主 App 这一侧的取帧路径（扩展那一侧模拟器里没有真广播，验不了）。
+          nohup python3 live-scopes-app/github-build/loopback-test-server.py > /tmp/loopback-test-server.log 2>&1 &
+          sleep 2
+          curl -s http://127.0.0.1:19876/health
+          echo ""
+          curl -s -D - http://127.0.0.1:19876/frame.jpg -o /dev/null
+
       - name: Install and screenshot home + floating page
         run: |
           UDID="${{ steps.sim.outputs.udid }}"
@@ -116,7 +126,7 @@ jobs:
           sleep 5
           xcrun simctl io "$UDID" screenshot sim-home.png
           xcrun simctl terminate "$UDID" com.example.livescopes || true
-          xcrun simctl launch "$UDID" com.example.livescopes -ShowFloatingPage -TestPasteboardFrame
+          xcrun simctl launch "$UDID" com.example.livescopes -ShowFloatingPage -TestLoopback
           sleep 5
           xcrun simctl io "$UDID" screenshot sim-floating.png
           ls -lh sim-*.png
