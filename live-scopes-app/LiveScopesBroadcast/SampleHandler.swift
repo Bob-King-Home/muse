@@ -164,7 +164,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             lastFaceRect = nil
             return nil
         }
-        let faces = (request.results as? [VNFaceObservation]) ?? []
+        let faces = request.results ?? []
         // 取最大的一张脸（直播间里主播的脸通常最大；评论区小头像不会抢过它）
         guard let biggest = faces.max(by: { $0.boundingBox.width * $0.boundingBox.height
                                             < $1.boundingBox.width * $1.boundingBox.height }) else {
