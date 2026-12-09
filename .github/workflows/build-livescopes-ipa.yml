@@ -33,6 +33,21 @@ jobs:
             CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Embed entitlements (ad-hoc sign)
+        run: |
+          # 真机上的诊断：抓屏已在跑，但“共享容器打不开”——扩展和主 App 之间传画面的
+          # App Groups 没开通。原因是未签名的包里根本没有权限信息，SideStore 重签时看不到
+          # 要开通 App Groups。先临时签一下，把权限写进包里，SideStore 重签时会读到并开通。
+          # 先签扩展、再签主 App（嵌套包要由里往外签）。
+          codesign --force --sign - --entitlements live-scopes-app/LiveScopesBroadcast/LiveScopesBroadcast.entitlements --timestamp=none \
+            build/Release-iphoneos/LiveScopes.app/PlugIns/LiveScopesBroadcast.appex
+          codesign --force --sign - --entitlements live-scopes-app/LiveScopes/LiveScopes.entitlements --timestamp=none \
+            build/Release-iphoneos/LiveScopes.app
+          echo "--- app entitlements ---"
+          codesign -d --entitlements - build/Release-iphoneos/LiveScopes.app | grep -A3 application-groups
+          echo "--- appex entitlements ---"
+          codesign -d --entitlements - build/Release-iphoneos/LiveScopes.app/PlugIns/LiveScopesBroadcast.appex | grep -A3 application-groups
+
       - name: Verify app built
         run: |
           ls -lh build/Release-iphoneos/LiveScopes.app/
@@ -74,6 +89,16 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             CONFIGURATION_BUILD_DIR="$PWD/build/Debug-iphonesimulator" \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Embed entitlements (ad-hoc sign, best effort)
+        run: |
+          # 和真机包一样把权限写进去，验证共享容器能不能打开。
+          # 模拟器里不一定认临时签名，失败不阻塞，只看截图里的共享容器状态。
+          codesign --force --sign - --entitlements live-scopes-app/LiveScopesBroadcast/LiveScopesBroadcast.entitlements --timestamp=none \
+            build/Debug-iphonesimulator/LiveScopes.app/PlugIns/LiveScopesBroadcast.appex || echo "NOTE: sim appex sign failed"
+          codesign --force --sign - --entitlements live-scopes-app/LiveScopes/LiveScopes.entitlements --timestamp=none \
+            build/Debug-iphonesimulator/LiveScopes.app || echo "NOTE: sim app sign failed"
+          codesign -d --entitlements - build/Debug-iphonesimulator/LiveScopes.app | grep -A3 application-groups || echo "NOTE: no application-groups in sim app"
 
       - name: Boot an iPhone simulator
         id: sim
