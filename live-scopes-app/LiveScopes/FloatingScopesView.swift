@@ -95,14 +95,14 @@ struct FloatingScopesView: View {
                 }
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(manager.channel == .pasteboard ? MonitorTheme.amber : MonitorTheme.accentSoft)
+                        .fill(channelDotColor)
                         .frame(width: 7, height: 7)
-                    Text("共享容器")
+                    Text("画面通道")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(MonitorTheme.textPrimary)
                     Text(manager.channelText)
                         .font(.system(size: 13))
-                        .foregroundColor(manager.channel == .pasteboard ? MonitorTheme.amber : MonitorTheme.textSecondary)
+                        .foregroundColor(channelValueColor)
                 }
             }
             .padding(12)
@@ -127,6 +127,26 @@ struct FloatingScopesView: View {
             .frame(width: 7, height: 7)
     }
 
+    /// 画面通道圆点的颜色：绿 = 正常在走，琥珀 = 已连接等帧，红 = 扩展没响应，灰 = 还没开始
+    private var channelDotColor: Color {
+        switch manager.channelTone {
+        case .green: return MonitorTheme.accentSoft
+        case .amber: return MonitorTheme.amber
+        case .red: return .red
+        case .grey: return Color.white.opacity(0.35)
+        }
+    }
+
+    /// 画面通道文案的颜色：和圆点同色（还没开始时是灰字）
+    private var channelValueColor: Color {
+        switch manager.channelTone {
+        case .green: return MonitorTheme.accentSoft
+        case .amber: return MonitorTheme.amber
+        case .red: return .red
+        case .grey: return MonitorTheme.textSecondary
+        }
+    }
+
     // MARK: 动作（一对一样大的主次按钮）
 
     private var actionsBlock: some View {
@@ -134,6 +154,8 @@ struct FloatingScopesView: View {
             HStack(spacing: 12) {
                 // 主按钮：大绿按钮是普通按钮，整块都能点；点了去按藏起来的系统选择器内部按钮。
                 Button {
+                    // 记一笔“用户点了抓屏”：本机通道下靠它判断“扩展没响应”
+                    manager.noteCaptureRequested()
                     if pickerTrigger.present() {
                         pickerMessage = "已打开选择器，选“直播示波器”开始抓屏"
                     } else {
