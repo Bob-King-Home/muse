@@ -2,6 +2,7 @@ import CoreImage
 import CoreVideo
 import ReplayKit
 import UIKit
+import Vision
 
 /// 广播扩展：抓整个手机屏幕的画面，算示波器，写进 App Group 共享容器。
 ///
@@ -17,6 +18,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var lastProcessTime = Date.distantPast
     private let minInterval: TimeInterval = 0.2
     private var sequence = 0
+    /// 人脸检测节流：约 1 秒跑一次，中间用上次的框（人脸 1 秒内挪不了多远）。
+    /// 框是采样图里的像素坐标；没找到人脸就是 nil，读数里老实写“没找到人脸”。
+    private var lastFaceCheck = Date.distantPast
+    private let faceCheckInterval: TimeInterval = 1.0
+    private var lastFaceRect: CGRect?
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
         // 本机通道：扩展在 127.0.0.1 起 HTTP 服务，主 App 用 HTTP 取帧
@@ -89,21 +95,19 @@ final class SampleHandler: RPBroadcastSampleHandler {
             LoopbackFrameServer.shared.noteError("画面格式不对（\(Self.fourCCString(format))）")
             return
         }
-        let scope = ScopeEngine.compute(rgb: sampled.rgb, width: sampled.width, height: sampled.height)
+        let faceRect = detectFaceRect(rgb: sampled.rgb, width: sampled.width, height: sampled.height)
+        let scope = ScopeEngine.compute(rgb: sampled.rgb, width: sampled.width, height: sampled.height, faceRect: faceRect)
         // 智能建议：纯规则算一下，O(1) 的标量判断，扩展里负担忽略不计
         let topAdvice = ScopeAdvisor.analyze(data: scope).first
         let defaults = BroadcastShared.sharedDefaults()
-        var kind = FloatingScopeKind(rawValue: defaults.string(forKey: BroadcastShared.pipScopeKindKey) ?? "") ?? .combo
-        var waveMode = FloatingWaveformMode(rawValue: defaults.string(forKey: BroadcastShared.pipWaveformModeKey) ?? "") ?? .luma
+        var kind = FloatingScopeKind(rawValue: defaults.string(forKey: BroadcastShared.pipScopeKindKey) ?? "") ?? .readings
         // 容器打不开（SideStore 重签去掉了 App Groups）时，共享 UserDefaults 也是各进程自己的，
-        // 用户在悬浮页选的示波器种类/波形模式传不过来，改走本机通道读
+        // 用户在悬浮页选的显示档位传不过来，改走本机通道读
         // （主 App 每次改选择都会推到扩展的 /selection 上）
         if BroadcastShared.sharedContainerURL() == nil {
-            let selection = LoopbackFrameServer.shared.currentSelection()
-            kind = selection.kind
-            waveMode = selection.mode
+            kind = LoopbackFrameServer.shared.currentSelection()
         }
-        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode) else {
+        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind) else {
             LoopbackFrameServer.shared.noteError("画不出示波器图")
             return
         }
@@ -134,9 +138,62 @@ final class SampleHandler: RPBroadcastSampleHandler {
         if let jpeg = BroadcastLoopback.jpegData(from: cgImage) {
             LoopbackFrameServer.shared.updateFrame(
                 jpeg: jpeg, sequence: currentSequence,
-                advice: topAdvice?.text ?? "", adviceLevel: topAdvice?.level.key ?? ""
+                advice: topAdvice?.text ?? "", adviceLevel: topAdvice?.level.key ?? "",
+                metrics: FrameMetrics(sequence: currentSequence, data: scope)
             )
         }
+    }
+
+    // MARK: - 人脸检测（Vision，约 1 秒跑一次，跑在 320 宽采样图上，轻）
+
+    /// 最大人脸在采样图里的像素坐标；节流期内直接返回上次的框。
+    /// 找不到人脸返回 nil（读数里写“没找到人脸”，不编数）。
+    private func detectFaceRect(rgb: [UInt8], width: Int, height: Int) -> CGRect? {
+        let now = Date()
+        guard now.timeIntervalSince(lastFaceCheck) >= faceCheckInterval else { return lastFaceRect }
+        lastFaceCheck = now
+        guard let cgImage = Self.cgImage(from: rgb, width: width, height: height) else {
+            lastFaceRect = nil
+            return nil
+        }
+        let request = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            lastFaceRect = nil
+            return nil
+        }
+        let faces = (request.results as? [VNFaceObservation]) ?? []
+        // 取最大的一张脸（直播间里主播的脸通常最大；评论区小头像不会抢过它）
+        guard let biggest = faces.max(by: { $0.boundingBox.width * $0.boundingBox.height
+                                            < $1.boundingBox.width * $1.boundingBox.height }) else {
+            lastFaceRect = nil
+            return nil
+        }
+        // Vision 的框是归一化坐标、左下角原点；采样图是左上角原点，y 要翻一下
+        let box = biggest.boundingBox
+        let rect = CGRect(
+            x: box.minX * CGFloat(width),
+            y: (1 - box.maxY) * CGFloat(height),
+            width: box.width * CGFloat(width),
+            height: box.height * CGFloat(height)
+        )
+        lastFaceRect = rect
+        return rect
+    }
+
+    /// 采样 RGB 数组转 CGImage（24 位 RGB，给 Vision 用）。
+    private static func cgImage(from rgb: [UInt8], width: Int, height: Int) -> CGImage? {
+        let data = Data(rgb)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height,
+            bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: width * 3,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )
     }
 
     // MARK: - 采样（BGRA 和 420YpCbCr 双平面都处理，录屏给哪种格式都不怕）
