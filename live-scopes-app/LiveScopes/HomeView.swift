@@ -36,43 +36,213 @@ enum MonitorTheme {
 
 /// v1.9 重构：首页不再放粘贴链接、播放器、历史记录。
 /// 这个 App 只做获取手机屏幕的展示：开着抖音/快手直播，示波器小窗浮在上面。
+///
+/// 首页重设计（v2.2）：按悬浮页的监视器风格统一——近黑底、卡片、克制的绿，
+/// 不留半屏空黑。上面是示波器意象的头图卡片，中间“悬浮示波器”入口是一张
+/// 正经卡片（小图标 + 标题 + 说明 + 箭头），下面三个小卡片点出三种示波器，
+/// 用法和隐私收成小字脚注。行为和文案一个字没变，只换样式和排布。
 struct HomeView: View {
     var body: some View {
         NavigationStack {
-            List {
-                Section(header: MonitorTheme.sectionHeader("悬浮示波器")) {
-                    NavigationLink {
-                        FloatingScopesView()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("悬浮示波器")
-                                .font(.system(size: 15))
-                                .foregroundColor(MonitorTheme.textPrimary)
-                            Text("开着抖音也能看：抓屏算示波器，小窗浮在任何 App 上面。")
-                                .font(.system(size: 12))
-                                .foregroundColor(MonitorTheme.textSecondary)
-                        }
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    heroCard
+                    entryCard
+                    scopeCards
+                    footnote
                 }
-                .listRowBackground(MonitorTheme.background)
-
-                Section {
-                    Text("用法：点进去，点大绿按钮开始抓屏，选“直播示波器”，小窗自己浮起来；再切到抖音看直播。")
-                        .font(.subheadline)
-                        .foregroundColor(MonitorTheme.textSecondary)
-                    Text("抓屏走系统录屏，只算示波器，不经过任何服务器。")
-                        .font(.subheadline)
-                        .foregroundColor(MonitorTheme.textSecondary)
-                }
-                .listRowBackground(MonitorTheme.background)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
             .background(MonitorTheme.background)
-            .listRowSeparatorTint(MonitorTheme.hairline)
             .preferredColorScheme(.dark)
             .navigationTitle("直播示波器")
             .navigationBarTitleDisplayMode(.large)
         }
+    }
+
+    // MARK: 头图：示波器意象——绿波形 + 矢量圈，纯视觉，不加新文案
+
+    private var heroCard: some View {
+        ZStack {
+            // 淡淡的横网格线，像监视器的刻度
+            VStack(spacing: 0) {
+                Spacer()
+                Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1)
+                Spacer()
+                Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1)
+                Spacer()
+            }
+            // 第二条淡波形，错开半个周期，有点层次
+            HomeHeroWaveform(phase: .pi)
+                .stroke(MonitorTheme.accentSoft.opacity(0.35), lineWidth: 1.5)
+            // 主波形
+            HomeHeroWaveform(phase: 0)
+                .stroke(MonitorTheme.accentSoft, lineWidth: 2)
+            // 右上角的矢量圈
+            Circle()
+                .stroke(Color.white.opacity(0.25), lineWidth: 1)
+                .frame(width: 84, height: 84)
+                .offset(x: 110, y: -28)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 200)
+        .background(Color.black)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(MonitorTheme.border, lineWidth: 1)
+        )
+    }
+
+    // MARK: 入口卡片：小图标 + 标题 + 说明 + 箭头
+
+    private var entryCard: some View {
+        NavigationLink {
+            FloatingScopesView()
+        } label: {
+            HStack(spacing: 12) {
+                // 小图标：深绿底 + 白波形
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(MonitorTheme.accentDeep)
+                        .frame(width: 44, height: 44)
+                    HomeHeroWaveform(phase: 0)
+                        .stroke(Color.white, lineWidth: 1.5)
+                        .frame(width: 28, height: 20)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("悬浮示波器")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(MonitorTheme.textPrimary)
+                    Text("开着抖音也能看：抓屏算示波器，小窗浮在任何 App 上面。")
+                        .font(.system(size: 13))
+                        .foregroundColor(MonitorTheme.textSecondary)
+                        .lineLimit(2)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(MonitorTheme.textSecondary)
+            }
+            .padding(14)
+            .background(MonitorTheme.panel)
+            .cornerRadius(16)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(MonitorTheme.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: 三种示波器：三个小卡片（名字和悬浮页的选择器是同一套词）
+
+    private var scopeCards: some View {
+        HStack(spacing: 12) {
+            scopeMiniCard(label: "波形图") {
+                HomeWaveformGlyph()
+                    .stroke(MonitorTheme.accentSoft, lineWidth: 1.5)
+            }
+            scopeMiniCard(label: "矢量示波器") {
+                ZStack {
+                    Circle()
+                        .stroke(MonitorTheme.accentSoft, lineWidth: 1.5)
+                    Circle()
+                        .fill(MonitorTheme.accentSoft)
+                        .frame(width: 4, height: 4)
+                }
+            }
+            scopeMiniCard(label: "直方图") {
+                HomeHistogramGlyph()
+                    .fill(MonitorTheme.accentSoft)
+            }
+        }
+    }
+
+    private func scopeMiniCard<Content: View>(label: String, @ViewBuilder glyph: () -> Content) -> some View {
+        VStack(spacing: 8) {
+            glyph()
+                .frame(width: 28, height: 24)
+            Text(label)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(MonitorTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
+        .background(MonitorTheme.panel)
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(MonitorTheme.border, lineWidth: 1)
+        )
+    }
+
+    // MARK: 脚注：用法和隐私，小字，不做卡片
+
+    private var footnote: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("用法：点进去，点大绿按钮开始抓屏，选“直播示波器”，小窗自己浮起来；再切到抖音看直播。")
+            Text("抓屏走系统录屏，只算示波器，不经过任何服务器。")
+        }
+        .font(.system(size: 12))
+        .foregroundColor(MonitorTheme.textSecondary)
+    }
+}
+
+// MARK: - 首页的小图形（都是示波器意象，和悬浮页同色）
+
+/// 一条正弦示意线（头图和入口小图标共用）。
+struct HomeHeroWaveform: Shape {
+    var phase: Double = 0
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let midY = rect.height * 0.5
+        let amplitude = rect.height * 0.28
+        for x in stride(from: CGFloat(0), through: rect.width, by: 2) {
+            let y = midY + sin(x / rect.width * .pi * 3 + phase) * amplitude
+            if x == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        return path
+    }
+}
+
+/// 波形小图标：一条短正弦线。
+struct HomeWaveformGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let midY = rect.height * 0.5
+        let amplitude = rect.height * 0.32
+        for x in stride(from: CGFloat(0), through: rect.width, by: 1) {
+            let y = midY + sin(x / rect.width * .pi * 2) * amplitude
+            if x == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        return path
+    }
+}
+
+/// 直方图小图标：五根高低不一的竖条。
+struct HomeHistogramGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let heights: [CGFloat] = [0.35, 0.7, 1.0, 0.6, 0.45]
+        let barW = rect.width / CGFloat(heights.count * 2 - 1)
+        for (i, h) in heights.enumerated() {
+            let x = CGFloat(i * 2) * barW
+            let barH = rect.height * h
+            path.addRect(CGRect(x: x, y: rect.height - barH, width: barW, height: barH))
+        }
+        return path
     }
 }
