@@ -16,10 +16,8 @@ enum BroadcastShared {
     static let frameSequenceKey = "floatingScopes.frameSequence"
     /// 最新一帧写进共享容器的时间（Unix 时间戳，主 App 用来算“几秒前收到画面”）
     static let frameUpdatedAtKey = "floatingScopes.frameUpdatedAt"
-    /// 画中画里显示哪种示波器（FloatingScopeKind 的 rawValue，主 App 界面里选好再进画中画）
+    /// 画中画里显示什么（FloatingScopeKind 的 rawValue，主 App 界面里选好再进画中画）
     static let pipScopeKindKey = "floatingScopes.pipScopeKind"
-    /// 波形模式：亮度 / RGB 分量（FloatingWaveformMode 的 rawValue）
-    static let pipWaveformModeKey = "floatingScopes.pipWaveformMode"
 
     // MARK: 共享容器里的文件
 
@@ -52,32 +50,19 @@ enum BroadcastShared {
     }
 }
 
-/// 画中画里显示哪种示波器（主 App 界面里选，扩展按这个画）。
+/// 小窗/预览里显示什么（主 App 界面里选，扩展按这个画）。
+/// v2.4：亮度波形拿掉（用户说没什么用），只剩三档——读数是默认主界面，
+/// 矢量和直方图只当佐证，收起来想看再点。
 enum FloatingScopeKind: String, CaseIterable {
-    case combo       // 波形 + 矢量 + 溢出数字（默认）
-    case waveform    // 只有波形
+    case readings     // 实时读数（默认）：清晰度大表 + 人脸 + 偏色 + 溢出数字
     case vectorscope // 只有矢量
     case histogram   // 只有直方图
 
     var label: String {
         switch self {
-        case .combo: return "组合"
-        case .waveform: return "波形图"
+        case .readings: return "读数"
         case .vectorscope: return "矢量示波器"
         case .histogram: return "直方图"
-        }
-    }
-}
-
-/// 波形模式：亮度波形 / RGB 分量。
-enum FloatingWaveformMode: String, CaseIterable {
-    case luma
-    case parade
-
-    var label: String {
-        switch self {
-        case .luma: return "亮度波形"
-        case .parade: return "RGB 分量"
         }
     }
 }
