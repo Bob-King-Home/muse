@@ -1,18 +1,17 @@
 import CoreGraphics
 import UIKit
 
-/// 把 ScopeData 画成一张示波器组合图（跑在广播扩展里，CoreGraphics 手绘，不用 SwiftUI）。
-/// 画布 720×540（4:3，和预览面板比例一致）：组合模式是上半波形、下半左矢量、右数值带；
-/// 单种类模式整张只画一种。画法和主 App 的 ScopeViews 保持一致（同一个方向、同一套刻度）。
+/// 把 ScopeData 画成一张图（跑在广播扩展里，CoreGraphics 手绘，不用 SwiftUI）。
+/// 画布 720×540（4:3，和预览面板比例一致）。
 ///
-/// 清晰度（v2.3，用户真机反馈旧图 360×270、JPEG 0.6 太糊、线细字小、看不出细节）：
-/// 画布 720×540、回环 JPEG 质量 0.85；波形线加粗提亮、矢量示波器放大、数值用等宽大字。
-/// 建议句子不再 baked 进图里（以前超长还被截断成“建议提…”），改走本机通道 /health
-/// 传给主 App，显示在预览图下方的正常文字里；小窗（PiP）里只有示波器图本身。
+/// v2.4（用户拍板）：亮度波形拿掉，主界面是实时读数。扩展按用户选的档位画——
+/// 读数档画 compact 版读数图（清晰度大数字 + 人脸 + 偏色 + 溢出，喂给小窗），
+/// 矢量/直方图档整张只画一种，当佐证。建议句子不 baked 进图里，走 /health
+/// 传给主 App，显示在预览图下方的正常文字里；小窗里只有图本身。
 enum ScopeImageRenderer {
     static let canvasSize = CGSize(width: 720, height: 540)
 
-    static func render(data: ScopeData, kind: FloatingScopeKind, waveformMode: FloatingWaveformMode) -> CGImage? {
+    static func render(data: ScopeData, kind: FloatingScopeKind) -> CGImage? {
         let size = canvasSize
         // 强制 scale 1、opaque：扩展进程内存很严，别让系统按屏幕倍率（3x）渲染出大图
         let format = UIGraphicsImageRendererFormat()
@@ -25,12 +24,8 @@ enum ScopeImageRenderer {
             cg.setFillColor(UIColor.black.cgColor)
             cg.fill(CGRect(origin: .zero, size: size))
             switch kind {
-            case .combo:
-                drawWaveform(cg, data: data, mode: waveformMode, rect: CGRect(x: 12, y: 12, width: 696, height: 296))
-                drawVectorscope(cg, data: data, rect: CGRect(x: 12, y: 320, width: 208, height: 208))
-                drawNumbersBand(cg, data: data, rect: CGRect(x: 236, y: 320, width: 472, height: 208))
-            case .waveform:
-                drawWaveform(cg, data: data, mode: waveformMode, rect: CGRect(x: 12, y: 12, width: 696, height: 516))
+            case .readings:
+                drawReadings(cg, data: data, rect: CGRect(x: 12, y: 12, width: 696, height: 516))
             case .vectorscope:
                 drawVectorscope(cg, data: data, rect: CGRect(x: 102, y: 12, width: 516, height: 516))
             case .histogram:
@@ -40,50 +35,70 @@ enum ScopeImageRenderer {
         return image.cgImage
     }
 
-    // MARK: - 波形图
+    // MARK: - 实时读数（小窗里的大数字）
 
-    private static func drawWaveform(_ cg: CGContext, data: ScopeData, mode: FloatingWaveformMode, rect: CGRect) {
-        // 刻度网格：0 / 25 / 50 / 75 / 100 IRE（线加粗）
-        for ire in [0, 25, 50, 75, 100] {
-            let y = rect.maxY - CGFloat(ire) / 100 * rect.height
-            let isEdge = ire == 0 || ire == 100
-            cg.setStrokeColor(UIColor.white.withAlphaComponent(isEdge ? 0.5 : 0.22).cgColor)
-            cg.setLineWidth(isEdge ? 1.0 : 0.75)
-            cg.beginPath()
-            cg.move(to: CGPoint(x: rect.minX, y: y))
-            cg.addLine(to: CGPoint(x: rect.maxX, y: y))
-            cg.strokePath()
+    /// compact 版读数图：上面是清晰度大数字 + 状态词 + 进度条，
+    /// 下面五行人脸曝光 / 偏色 / 高光溢出 / 暗部死黑 / 平均亮度。
+    /// 数字和主 App 仪表盘是同一组数（都走 ScopeData），不会两边对不上。
+    private static func drawReadings(_ cg: CGContext, data: ScopeData, rect: CGRect) {
+        let score = data.sharpness
+        let (sharpWord, sharpColor) = sharpnessStatus(score)
+        // 大数字：标签 + 分数 + 状态词
+        drawText("清晰度", at: CGPoint(x: rect.minX, y: rect.minY), size: 24, color: .white.withAlphaComponent(0.7))
+        drawText("\(Int(score))", at: CGPoint(x: rect.minX, y: rect.minY + 30), size: 110, color: sharpColor, bold: true, mono: true)
+        drawText(sharpWord, at: CGPoint(x: rect.minX + 280, y: rect.minY + 96), size: 44, color: sharpColor, bold: true)
+        // 进度条：分数越长条越长
+        let barY = rect.minY + 168
+        cg.setFillColor(UIColor.white.withAlphaComponent(0.15).cgColor)
+        cg.fill(CGRect(x: rect.minX, y: barY, width: rect.width, height: 14))
+        cg.setFillColor(sharpColor.cgColor)
+        cg.fill(CGRect(x: rect.minX, y: barY, width: rect.width * CGFloat(score / 100), height: 14))
+        // 分隔线
+        cg.setFillColor(UIColor.white.withAlphaComponent(0.15).cgColor)
+        cg.fill(CGRect(x: rect.minX, y: rect.minY + 200, width: rect.width, height: 1))
+        // 五行读数：标签 + 数值（没找到人脸就老实写出来，不编数）
+        let faceValue: (String, UIColor)
+        if data.faceFound {
+            let (word, color) = lumaStatus(data.faceLuma)
+            faceValue = ("\(Int(data.faceLuma))  \(word)", color)
+        } else {
+            faceValue = ("没找到人脸", .white.withAlphaComponent(0.5))
         }
-        let rowH = rect.height / CGFloat(ScopeEngine.waveformRows)
-        switch mode {
-        case .luma:
-            let colW = rect.width / CGFloat(ScopeEngine.waveformColumns)
-            drawWaveGrid(cg, grid: data.waveformLuma, rect: rect, colW: colW, rowH: rowH, color: UIColor(red: 0, green: 1.0, blue: 0.45, alpha: 1), xOffset: rect.minX)
-        case .parade:
-            let third = rect.width / 3
-            let colW = third / CGFloat(ScopeEngine.waveformColumns)
-            drawWaveGrid(cg, grid: data.waveformR, rect: rect, colW: colW, rowH: rowH, color: UIColor(red: 1.0, green: 0.25, blue: 0.25, alpha: 1), xOffset: rect.minX)
-            drawWaveGrid(cg, grid: data.waveformG, rect: rect, colW: colW, rowH: rowH, color: UIColor(red: 0.25, green: 1.0, blue: 0.35, alpha: 1), xOffset: rect.minX + third)
-            drawWaveGrid(cg, grid: data.waveformB, rect: rect, colW: colW, rowH: rowH, color: UIColor(red: 0.35, green: 0.55, blue: 1.0, alpha: 1), xOffset: rect.minX + third * 2)
+        let castValue: (String, UIColor) = data.castDirection == .none
+            ? ("正常", UIColor(red: 0, green: 0.85, blue: 0.45, alpha: 1))
+            : ("\(data.castDirection.label) \(Int(data.castAmount))", MonitorAmber)
+        let rows: [(label: String, value: String, color: UIColor)] = [
+            ("人脸曝光", faceValue.0, faceValue.1),
+            ("偏色", castValue.0, castValue.1),
+            ("高光溢出", String(format: "%.1f%%", data.highlightClip * 100), clipColor(data.highlightClip)),
+            ("暗部死黑", String(format: "%.1f%%", data.shadowClip * 100), clipColor(data.shadowClip)),
+            ("平均亮度", "\(Int(data.meanLuma))  \(lumaStatus(data.meanLuma).0)", lumaStatus(data.meanLuma).1),
+        ]
+        let valueX = rect.minX + 170
+        for (i, row) in rows.enumerated() {
+            let y = rect.minY + 216 + CGFloat(i) * 56
+            drawText(row.label, at: CGPoint(x: rect.minX, y: y), size: 22, color: .white)
+            drawText(row.value, at: CGPoint(x: valueX, y: y - 2), size: 26, color: row.color, bold: true, mono: true)
         }
-        // 刻度字最后画、压在波形上面，不然波形一密就把“25”这类刻度盖住了
-        for ire in [0, 25, 50, 75, 100] {
-            let y = rect.maxY - CGFloat(ire) / 100 * rect.height
-            drawText("\(ire)", at: CGPoint(x: rect.minX + 4, y: max(rect.minY, y - 20)), size: 15, color: .white.withAlphaComponent(0.65))
-        }
+        drawText("清晰度阈值是参考值，以实际画面为准", at: CGPoint(x: rect.minX, y: rect.minY + 496), size: 13, color: .white.withAlphaComponent(0.5))
     }
 
-    private static func drawWaveGrid(_ cg: CGContext, grid: [[Float]], rect: CGRect, colW: CGFloat, rowH: CGFloat, color: UIColor, xOffset: CGFloat) {
-        for (col, column) in grid.enumerated() {
-            for (row, density) in column.enumerated() where density > 0.02 {
-                let x = xOffset + CGFloat(col) * colW
-                // 行 0 是黑（0 IRE），在最下面；行 99 是白（100 IRE），在最上面
-                let y = rect.maxY - CGFloat(row + 1) * rowH
-                cg.setFillColor(color.withAlphaComponent(0.35 + 0.65 * CGFloat(density)).cgColor)
-                cg.fill(CGRect(x: x, y: y, width: max(1, colW), height: rowH + 0.5))
-            }
-        }
+    /// 清晰度状态：>60 清晰、30–60 偏糊、<30 很糊（参考值）
+    private static func sharpnessStatus(_ score: Float) -> (String, UIColor) {
+        if score > 60 { return ("清晰", UIColor(red: 0, green: 0.85, blue: 0.45, alpha: 1)) }
+        if score >= 30 { return ("偏糊", MonitorAmber) }
+        return ("很糊", UIColor(red: 1.0, green: 0.45, blue: 0.38, alpha: 1))
     }
+
+    /// 亮度状态：<60 偏暗、>200 过曝，中间正常
+    private static func lumaStatus(_ luma: Float) -> (String, UIColor) {
+        if luma < 60 { return ("偏暗", MonitorAmber) }
+        if luma > 200 { return ("过曝", UIColor(red: 1.0, green: 0.45, blue: 0.38, alpha: 1)) }
+        return ("正常", UIColor(red: 0, green: 0.85, blue: 0.45, alpha: 1))
+    }
+
+    /// 琥珀色（和主 App 的 MonitorTheme.amber 同色）
+    private static let MonitorAmber = UIColor(red: 0.85, green: 0.62, blue: 0.25, alpha: 1)
 
     // MARK: - 矢量示波器
 
@@ -171,32 +186,6 @@ enum ScopeImageRenderer {
             cg.setFillColor(color.cgColor)
             cg.fill(CGRect(x: rect.minX + CGFloat(bin) * barW, y: rect.maxY - h, width: max(1, barW), height: h))
         }
-    }
-
-    // MARK: - 数值带（干净的三行数字，等宽大字；警告只给数值换个短色，不写大段红字）
-
-    private static func drawNumbersBand(_ cg: CGContext, data: ScopeData, rect: CGRect) {
-        // 和矢量示波器之间一条淡竖线，分区干净
-        cg.setStrokeColor(UIColor.white.withAlphaComponent(0.15).cgColor)
-        cg.setLineWidth(1)
-        cg.beginPath()
-        cg.move(to: CGPoint(x: rect.minX - 12, y: rect.minY + 4))
-        cg.addLine(to: CGPoint(x: rect.minX - 12, y: rect.maxY - 4))
-        cg.strokePath()
-        // 数值列固定在同一 x 上，左对齐
-        let valueX = rect.minX + 150
-        let rows: [(label: String, value: String, color: UIColor)] = [
-            ("高光溢出", String(format: "%.1f%%", data.highlightClip * 100), clipColor(data.highlightClip)),
-            ("暗部死黑", String(format: "%.1f%%", data.shadowClip * 100), clipColor(data.shadowClip)),
-            ("平均亮度", "\(Int(data.meanLuma))", .white),
-        ]
-        for (i, row) in rows.enumerated() {
-            let y = rect.minY + 14 + CGFloat(i) * 62
-            drawText(row.label, at: CGPoint(x: rect.minX, y: y), size: 22, color: .white)
-            drawText(row.value, at: CGPoint(x: valueX, y: y - 2), size: 26, color: row.color, bold: true, mono: true)
-        }
-        // 底下一行小字说明颜色含义
-        drawText("超 2% 标黄，超 5% 标红", at: CGPoint(x: rect.minX, y: rect.maxY - 24), size: 13, color: .white.withAlphaComponent(0.5))
     }
 
     /// 溢出数值的颜色：正常白，超 2% 琥珀，超 5% 柔红——只换数值本身的颜色，不写红字句子
