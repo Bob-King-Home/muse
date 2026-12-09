@@ -66,14 +66,19 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     /// 本机通道当前的状态（只在 loopback 通道下有意义）
     @Published private(set) var loopbackState: LoopbackState = .notStarted
 
+    /// 本机通道：扩展最近一次算帧失败的原因（/health 里带的，大白话）。
+    /// 为空 = 没失败过，或扩展还没收到过画面样本。
+    @Published private(set) var loopbackLastError = ""
+
     /// 诊断行文案：共享容器正常 / 本机通道通、画面在走 / 扩展没响应
+    /// （按 /health 的结果说：连不上 = 扩展没响应；连得上、出帧数是 0 = 扩展在跑但还没出画面）
     var channelText: String {
         switch channel {
         case .sharedContainer: return "正常"
         case .loopback:
             switch loopbackState {
             case .notStarted: return "本机通道"
-            case .connecting: return "扩展已连接，等第一帧…"
+            case .connecting: return "扩展在跑，但还没出画面"
             case .flowing: return "本机通道通，画面在走"
             case .noResponse: return "扩展没响应"
             }
@@ -97,6 +102,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
     enum Status: Equatable {
         case idle
         case waitingBroadcast
+        /// 录屏明明在跑、扩展也连上了，但第一帧还没进来。
+        /// 别再显示“先点上面大按钮开始抓屏”——用户已经点了，那句话是错的。
+        case waitingFirstFrame
         case broadcasting
         case pipActive
         case error(String)
@@ -105,6 +113,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
             switch self {
             case .idle: return "还没开始抓屏"
             case .waitingBroadcast: return "先点上面大按钮开始抓屏"
+            case .waitingFirstFrame: return "扩展在跑，等第一帧画面…"
             case .broadcasting: return "抓屏中"
             case .pipActive: return "小窗已浮起来"
             case .error(let message): return message
@@ -267,8 +276,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         pendingAutoStart = false
         if channel == .loopback {
             loopbackState = .notStarted
+            loopbackLastError = ""
         }
-        if status == .broadcasting || status == .waitingBroadcast {
+        if status == .broadcasting || status == .waitingBroadcast || status == .waitingFirstFrame {
             status = .idle
         }
     }
@@ -415,11 +425,24 @@ final class FloatingScopesManager: NSObject, ObservableObject {
             guard let self = self else { return }
             // 端口还没定：先探 /health，哪个通走哪个
             if self.loopbackPort == nil {
-                if let port = await LoopbackFrameClient.probe() {
+                if let probe = await LoopbackFrameClient.probe() {
                     await MainActor.run {
-                        self.loopbackPort = port
+                        self.loopbackPort = probe.port
+                        // 扩展最近一次算帧失败的原因（没有就是空）；
+                        // 连得上、样本数是 0 = 系统根本没给扩展送画面，也记一句。
+                        if probe.health.samples == 0 {
+                            self.loopbackLastError = "扩展没收到画面样本"
+                        } else {
+                            self.loopbackLastError = probe.health.lastError
+                        }
                         if self.loopbackState == .notStarted || self.loopbackState == .noResponse {
                             self.loopbackState = .connecting
+                        }
+                        // 连上了、还没收到帧：状态行也别再说“先点上面大按钮”——
+                        // 用户已经点了，录屏也在跑，等第一帧才是实话。
+                        if !self.hasFirstFrame,
+                           self.status == .idle || self.status == .waitingBroadcast || self.status == .error {
+                            self.status = .waitingFirstFrame
                         }
                         self.loopbackFetchInFlight = false
                         // 刚连上就把用户选的示波器种类推过去
@@ -431,6 +454,9 @@ final class FloatingScopesManager: NSObject, ObservableObject {
                         // 点了抓屏还连不上，才是真没响应
                         if self.captureRequested {
                             self.loopbackState = .noResponse
+                            if !self.hasFirstFrame {
+                                self.status = .error("扩展没响应")
+                            }
                         }
                     }
                 }
@@ -476,7 +502,7 @@ final class FloatingScopesManager: NSObject, ObservableObject {
         previewImage = uiImage
         if channel == .loopback, !isBroadcasting {
             isBroadcasting = true
-            if status == .idle || status == .waitingBroadcast {
+            if status == .idle || status == .waitingBroadcast || status == .waitingFirstFrame {
                 status = .broadcasting
             }
         }
