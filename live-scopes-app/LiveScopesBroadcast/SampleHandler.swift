@@ -1,3 +1,4 @@
+import CoreImage
 import CoreVideo
 import ReplayKit
 import UIKit
@@ -52,6 +53,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        // 先数样本再判断：就算后面被节流拦了，/health 里也能看到系统有没有在送画面。
+        // （v2.1 真机定位：广播在跑、扩展活着，但 App 一帧都没收到——
+        //  要分清是“系统没送样本”还是“算帧被拦了”，就靠这个数。）
+        LoopbackFrameServer.shared.noteSample(video: sampleBufferType == .video)
         // 只要画面，不要声音
         guard sampleBufferType == .video else { return }
         let now = Date()
@@ -74,8 +79,16 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     private func processFrame(_ sampleBuffer: CMSampleBuffer) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
-              let sampled = Self.sample(buffer: pixelBuffer, targetWidth: 320) else { return }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            // 拿不到画面像素：记一句，/health 里能看到
+            LoopbackFrameServer.shared.noteError("拿不到画面像素")
+            return
+        }
+        guard let sampled = Self.sample(buffer: pixelBuffer, targetWidth: 320) else {
+            let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+            LoopbackFrameServer.shared.noteError("画面格式不对（\(Self.fourCCString(format))）")
+            return
+        }
         let scope = ScopeEngine.compute(rgb: sampled.rgb, width: sampled.width, height: sampled.height)
         // 智能建议：纯规则算一下，O(1) 的标量判断，扩展里负担忽略不计
         let topAdvice = ScopeAdvisor.analyze(data: scope).first
@@ -90,8 +103,14 @@ final class SampleHandler: RPBroadcastSampleHandler {
             kind = selection.kind
             waveMode = selection.mode
         }
-        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode, advice: topAdvice),
-              let png = UIImage(cgImage: cgImage).pngData() else { return }
+        guard let cgImage = ScopeImageRenderer.render(data: scope, kind: kind, waveformMode: waveMode, advice: topAdvice) else {
+            LoopbackFrameServer.shared.noteError("画不出示波器图")
+            return
+        }
+        guard let png = UIImage(cgImage: cgImage).pngData() else {
+            LoopbackFrameServer.shared.noteError("图片编码失败")
+            return
+        }
         // 序号：每算出一帧 +1，两条通道共用同一个序号
         sequence += 1
         let currentSequence = sequence
@@ -175,7 +194,53 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 }
             }
         } else {
-            return nil
+            // 没见过的格式：走 CoreImage 转一次 BGRA 再采样（系统升级换格式也不怕）。
+            // 只在未知格式时走，常见格式还是走上面两条快路；转不出来返回 nil。
+            return sampleViaCoreImage(buffer: buffer, targetWidth: targetWidth)
+        }
+    }
+
+    /// 像素格式的 FourCC（比如 420v），记进 /health 方便定位。
+    private static func fourCCString(_ format: OSType) -> String {
+        let bytes: [UInt8] = [
+            UInt8((format >> 24) & 0xFF),
+            UInt8((format >> 16) & 0xFF),
+            UInt8((format >> 8) & 0xFF),
+            UInt8(format & 0xFF),
+        ]
+        return String(bytes: bytes, encoding: .ascii) ?? "\(format)"
+    }
+
+    /// 未知像素格式的兜底：CoreImage 转成 BGRA 再采样。
+    /// 懒创建，只在未知格式时用一次；转不出来返回 nil。
+    private static let ciContext = CIContext(options: nil)
+
+    private static func sampleViaCoreImage(buffer: CVPixelBuffer, targetWidth: Int) -> (rgb: [UInt8], width: Int, height: Int)? {
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let step = max(1, width / targetWidth)
+        let outW = width / step
+        let outH = height / step
+        guard outW > 0, outH > 0 else { return nil }
+        let scaled = CIImage(cvPixelBuffer: buffer).transformed(by: CGAffineTransform(
+            scaleX: CGFloat(outW) / CGFloat(width),
+            y: CGFloat(outH) / CGFloat(height)
+        ))
+        guard let cgImage = ciContext.createCGImage(
+            scaled, from: CGRect(x: 0, y: 0, width: outW, height: outH)) else { return nil }
+        // 画进已知格式的 RGBA 上下文，再按固定格式读 RGB
+        var rgba = [UInt8](repeating: 0, count: outW * outH * 4)
+        guard let ctx = CGContext(
+            data: &rgba, width: outW, height: outH, bitsPerComponent: 8,
+            bytesPerRow: outW * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else { return nil }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+        var rgb = [UInt8](repeating: 0, count: outW * outH * 3)
+        for i in 0..<(outW * outH) {
+            rgb[i * 3] = rgba[i * 4]
+            rgb[i * 3 + 1] = rgba[i * 4 + 1]
+            rgb[i * 3 + 2] = rgba[i * 4 + 2]
         }
         return (rgb, outW, outH)
     }
